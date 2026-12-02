@@ -34,7 +34,18 @@ class ApiService {
     }
   }
 
-  static Future<String?> fetchEnrolledCourseByEmail(String email) async {
+  static Future<Map<String, dynamic>> fetchAppConfig() async {
+    try {
+      final res = await http.get(Uri.parse('$baseUrl/app-config')).timeout(const Duration(seconds: 6));
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (data is Map<String, dynamic>) return data;
+      }
+    } catch (_) {}
+    return {};
+  }
+
+  static Future<List<String>> fetchEnrolledCoursesByEmail(String email) async {
     try {
       final res = await http.get(Uri.parse('$baseUrl/students')).timeout(const Duration(seconds: 7));
       if (res.statusCode == 200) {
@@ -43,14 +54,24 @@ class ApiService {
           final clean = email.trim().toLowerCase();
           for (final item in data) {
             if ((item['email'] ?? '').toString().trim().toLowerCase() == clean) {
-              final c = (item['course'] ?? item['enrolledCourse'] ?? '').toString().trim();
-              if (c.isNotEmpty) return c;
+              final list = <String>[];
+              if (item['courses'] is List) {
+                for (final c in item['courses']) {
+                  final s = c.toString().trim();
+                  if (s.isNotEmpty) list.add(s);
+                }
+              }
+              final primary = (item['course'] ?? item['enrolledCourse'] ?? '').toString().trim();
+              if (primary.isNotEmpty && !primary.toLowerCase().contains('awaiting') && !list.contains(primary)) {
+                list.insert(0, primary);
+              }
+              return list;
             }
           }
         }
       }
     } catch (_) {}
-    return null;
+    return [];
   }
 
   static Future<Map<String, dynamic>?> studentRegister({
@@ -349,6 +370,7 @@ class StudentProfile {
   String bio;
   String avatarKey;
   String enrolledCourse;
+  List<String> enrolledCourses;
 
   StudentProfile({
     required this.name,
@@ -359,7 +381,8 @@ class StudentProfile {
     required this.bio,
     this.avatarKey = 'ias_officer',
     this.enrolledCourse = 'Comprehensive UPSC CSE Mentorship 2026-27',
-  });
+    List<String>? enrolledCourses,
+  }) : enrolledCourses = enrolledCourses ?? [];
 
   String get avatarDisplayEmoji {
     switch (avatarKey) {
@@ -389,6 +412,7 @@ class StudentProfile {
     'bio': bio,
     'avatarKey': avatarKey,
     'enrolledCourse': enrolledCourse,
+    'enrolledCourses': enrolledCourses,
   };
 
   factory StudentProfile.fromJson(Map<String, dynamic> json) => StudentProfile(
@@ -400,7 +424,27 @@ class StudentProfile {
     bio: json['bio'] ?? 'UPSC CSE Aspirant • Mentored by Indrajeet Sir',
     avatarKey: json['avatarKey'] ?? 'ias_officer',
     enrolledCourse: json['enrolledCourse'] ?? json['course'] ?? 'Comprehensive UPSC CSE Mentorship 2026-27',
+    enrolledCourses: json['enrolledCourses'] is List
+        ? (json['enrolledCourses'] as List).map((e) => e.toString()).toList()
+        : (json['courses'] is List ? (json['courses'] as List).map((e) => e.toString()).toList() : []),
   );
+}
+
+bool isStudentEnrolledInCourse(StudentProfile profile, String courseTitle) {
+  final target = courseTitle.trim().toLowerCase();
+  if (target.isEmpty) return false;
+  final candidates = <String>[
+    ...profile.enrolledCourses,
+    profile.enrolledCourse,
+  ];
+  for (final c in candidates) {
+    final norm = c.trim().toLowerCase();
+    if (norm.isEmpty || norm.contains('awaiting') || norm == 'comprehensive upsc cse mentorship 2026-27') continue;
+    if (norm == target || target.contains(norm) || norm.contains(target)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /// ── Course Batch & Audience Isolation Filter ─────────────────────────────
@@ -1116,6 +1160,9 @@ class _LoginScreenState extends State<LoginScreen> {
         }
         if (st['avatarKey'] != null && (st['avatarKey'] as String).isNotEmpty) {
           widget.profile.avatarKey = st['avatarKey'];
+        }
+        if (st['courses'] is List) {
+          widget.profile.enrolledCourses = (st['courses'] as List).map((e) => e.toString()).toList();
         }
         if (st['course'] != null && (st['course'] as String).isNotEmpty) {
           widget.profile.enrolledCourse = st['course'];
@@ -2638,10 +2685,20 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   List<Map<String, dynamic>> _courses = [];
   List<Map<String, dynamic>> _resources = [];
+  String _liveAnnouncement = '';
+  Map<String, dynamic> _appConfig = {};
+
+  bool _isFeatureEnabled(String key) {
+    final flags = _appConfig['featureFlags'];
+    if (flags is Map && flags.containsKey(key)) {
+      return flags[key] != false;
+    }
+    return true;
+  }
 
   final List<Map<String, dynamic>> _defaultCoursesFallback = [
     {
@@ -2769,9 +2826,23 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _courses = List.from(_defaultCoursesFallback);
     _resources = List.from(_defaultResourcesFallback);
     _loadHomeData();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _loadHomeData();
+    }
   }
 
   Future<void> _loadHomeData() async {
@@ -2779,14 +2850,16 @@ class _HomeScreenState extends State<HomeScreen> {
       final coursesFuture = ApiService.fetchCourses();
       final resourcesFuture = ApiService.fetchResources();
       final faqsFuture = ApiService.fetchFaqs();
+      final configFuture = ApiService.fetchAppConfig();
       final enrolledFuture = widget.profile.email.isNotEmpty
-          ? ApiService.fetchEnrolledCourseByEmail(widget.profile.email)
-          : Future<String?>.value(null);
+          ? ApiService.fetchEnrolledCoursesByEmail(widget.profile.email)
+          : Future<List<String>>.value([]);
 
-      final results = await Future.wait([coursesFuture, resourcesFuture, faqsFuture, enrolledFuture]);
+      final results = await Future.wait([coursesFuture, resourcesFuture, faqsFuture, enrolledFuture, configFuture]);
       final liveCourses = results[0] as List<Map<String, dynamic>>;
       final liveResources = results[1] as List<Map<String, dynamic>>;
-      final liveEnrolled = results[3] as String?;
+      final liveEnrolledList = results[3] as List<String>;
+      final appConfig = results[4] as Map<String, dynamic>;
 
       if (mounted) {
         setState(() {
@@ -2796,8 +2869,13 @@ class _HomeScreenState extends State<HomeScreen> {
           if (liveResources.isNotEmpty) {
             _resources = liveResources;
           }
-          if (liveEnrolled != null && liveEnrolled.isNotEmpty) {
-            widget.profile.enrolledCourse = liveEnrolled;
+          final ticker = (appConfig['announcementTicker'] ?? '').toString().trim();
+          _liveAnnouncement = ticker;
+          _appConfig = appConfig;
+          if (liveEnrolledList.isNotEmpty) {
+            widget.profile.enrolledCourses = liveEnrolledList;
+            widget.profile.enrolledCourse = liveEnrolledList.first;
+            SessionManager.saveProfile(widget.profile);
           }
         });
       }
@@ -2841,7 +2919,16 @@ class _HomeScreenState extends State<HomeScreen> {
     final String validity = course['validity'] ?? 'Full Batch Access';
     final String title = course['title'] ?? 'UPSC Mentorship Program';
     final String description = course['description'] ?? 'Comprehensive personal guidance with Indrajeet Sir.';
-    final String? thumb = course['thumbnail'];
+    final String? rawThumb = course['thumbnail']?.toString();
+    final String? thumb = rawThumb == null || rawThumb.isEmpty
+        ? null
+        : rawThumb.startsWith('http')
+            ? rawThumb
+            : rawThumb.startsWith('/media/')
+                ? '${ApiService.baseUrl}$rawThumb'
+                : rawThumb.startsWith('/uploads/')
+                    ? '${WebRedirectService.webBaseUrl}$rawThumb'
+                    : rawThumb;
 
     return IosGlassCard(
       margin: const EdgeInsets.only(bottom: 18),
@@ -2968,29 +3055,40 @@ class _HomeScreenState extends State<HomeScreen> {
           const SizedBox(height: 14),
 
           // Action Button
-          SizedBox(
-            width: double.infinity,
-            child: CupertinoButton(
-              color: IosTheme.primaryBlue,
-              padding: const EdgeInsets.symmetric(vertical: 11),
-              borderRadius: BorderRadius.circular(12),
-              onPressed: () => _showCourseDetailsSheet(context, course),
-              child: const Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Text(
-                    'View Curriculum & Enroll',
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w700,
-                      color: Colors.white,
-                    ),
+          Builder(
+            builder: (context) {
+              final isEnrolled = isStudentEnrolledInCourse(widget.profile, title);
+              return SizedBox(
+                width: double.infinity,
+                child: CupertinoButton(
+                  color: isEnrolled ? const Color(0xFF059669) : IosTheme.primaryBlue,
+                  padding: const EdgeInsets.symmetric(vertical: 11),
+                  borderRadius: BorderRadius.circular(12),
+                  onPressed: () => _showCourseDetailsSheet(context, course),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      if (isEnrolled) ...[
+                        const Icon(CupertinoIcons.checkmark_seal_fill, size: 15, color: Colors.white),
+                        const SizedBox(width: 6),
+                      ],
+                      Text(
+                        isEnrolled ? 'Enrolled • View Curriculum' : 'View Curriculum & Enroll',
+                        style: const TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                          color: Colors.white,
+                        ),
+                      ),
+                      if (!isEnrolled) ...[
+                        const SizedBox(width: 6),
+                        const Icon(CupertinoIcons.arrow_up_right, size: 14, color: Colors.white),
+                      ],
+                    ],
                   ),
-                  SizedBox(width: 6),
-                  Icon(CupertinoIcons.arrow_up_right, size: 14, color: Colors.white),
-                ],
-              ),
-            ),
+                ),
+              );
+            },
           ),
         ],
       ),
@@ -3244,10 +3342,7 @@ class _HomeScreenState extends State<HomeScreen> {
             SizedBox(
               width: double.infinity,
               height: 48,
-              child: (widget.profile.enrolledCourse.trim().toLowerCase() == title.trim().toLowerCase() ||
-                      (widget.profile.enrolledCourse.trim().isNotEmpty &&
-                          !widget.profile.enrolledCourse.toLowerCase().contains('awaiting') &&
-                          title.trim().toLowerCase().contains(widget.profile.enrolledCourse.trim().toLowerCase())))
+              child: isStudentEnrolledInCourse(widget.profile, title)
                   ? CupertinoButton(
                       color: const Color(0xFF059669),
                       borderRadius: BorderRadius.circular(14),
@@ -3356,7 +3451,30 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  Color _parseHexColor(dynamic hexVal, Color fallback) {
+    try {
+      final raw = (hexVal ?? '').toString().trim().replaceAll('#', '');
+      if (raw.length == 6) {
+        return Color(int.parse('FF$raw', radix: 16));
+      }
+      if (raw.length == 8) {
+        return Color(int.parse(raw, radix: 16));
+      }
+    } catch (_) {}
+    return fallback;
+  }
+
   Widget _buildHeroBanner(BuildContext context, bool isDark) {
+    final startColor = _parseHexColor(
+      _appConfig['heroBgStart'],
+      isDark ? const Color(0xFF0F2B1F) : const Color(0xFF0B3829),
+    );
+    final endColor = _parseHexColor(
+      _appConfig['heroBgEnd'],
+      isDark ? const Color(0xFF1E293B) : const Color(0xFF1B634A),
+    );
+    final offerBadge = (_appConfig['offerBadgeText'] ?? '').toString().trim();
+
     return Container(
       width: double.infinity,
       margin: const EdgeInsets.only(bottom: 20),
@@ -3365,13 +3483,11 @@ class _HomeScreenState extends State<HomeScreen> {
         gradient: LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: isDark
-              ? [const Color(0xFF0F2B1F), const Color(0xFF133E2B), const Color(0xFF1E293B)]
-              : [const Color(0xFF0B3829), const Color(0xFF124E38), const Color(0xFF1B634A)],
+          colors: [startColor, endColor],
         ),
         boxShadow: [
           BoxShadow(
-            color: const Color(0xFF0B3829).withValues(alpha: isDark ? 0.4 : 0.22),
+            color: startColor.withValues(alpha: isDark ? 0.4 : 0.22),
             blurRadius: 18,
             offset: const Offset(0, 6),
           ),
@@ -3410,9 +3526,11 @@ class _HomeScreenState extends State<HomeScreen> {
                             color: const Color(0xFFC04826),
                             borderRadius: BorderRadius.circular(6),
                           ),
-                          child: const Text(
-                            '1:1 PERSONAL MENTORSHIP',
-                            style: TextStyle(
+                          child: Text(
+                            offerBadge.isNotEmpty
+                                ? offerBadge
+                                : (_appConfig['heroTag'] ?? '1:1 PERSONAL MENTORSHIP').toString(),
+                            style: const TextStyle(
                               color: Colors.white,
                               fontSize: 9,
                               fontWeight: FontWeight.w900,
@@ -3421,9 +3539,9 @@ class _HomeScreenState extends State<HomeScreen> {
                           ),
                         ),
                         const SizedBox(height: 8),
-                        const Text(
-                          'Indrajeet Sir',
-                          style: TextStyle(
+                        Text(
+                          (_appConfig['heroTitle'] ?? 'Indrajeet Sir').toString(),
+                          style: const TextStyle(
                             color: Colors.white,
                             fontSize: 20,
                             fontWeight: FontWeight.w900,
@@ -3431,20 +3549,20 @@ class _HomeScreenState extends State<HomeScreen> {
                           ),
                         ),
                         const SizedBox(height: 2),
-                        const Text(
-                          'UPSC CSE Mentor • VisionIAS Faculty',
-                          style: TextStyle(
+                        Text(
+                          (_appConfig['heroSubtitle'] ?? 'UPSC CSE Mentor • VisionIAS Faculty').toString(),
+                          style: const TextStyle(
                             color: Color(0xFFA4CBB9),
                             fontSize: 11.5,
                             fontWeight: FontWeight.w600,
                           ),
                         ),
                         const SizedBox(height: 8),
-                        const Text(
-                          '“The process is more important than the results.”',
+                        Text(
+                          (_appConfig['heroQuote'] ?? '“The process is more important than the results.”').toString(),
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
+                          style: const TextStyle(
                             color: Colors.white70,
                             fontSize: 11,
                             fontStyle: FontStyle.italic,
@@ -4281,6 +4399,62 @@ class _HomeScreenState extends State<HomeScreen> {
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 140),
                 sliver: SliverList(
                   delegate: SliverChildListDelegate([
+                    if (_appConfig['maintenanceMode'] == true) ...[
+                      Container(
+                        margin: const EdgeInsets.only(bottom: 12),
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFEF2F2),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: const Color(0xFFFCA5A5)),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(CupertinoIcons.exclamationmark_triangle_fill, size: 16, color: Color(0xFFDC2626)),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                (_appConfig['maintenanceMessage'] ?? 'Portal is under brief maintenance.').toString(),
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: Color(0xFF991B1B),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+
+                    if (_liveAnnouncement.isNotEmpty) ...[
+                      Container(
+                        margin: const EdgeInsets.only(bottom: 12),
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                        decoration: BoxDecoration(
+                          color: isDark ? const Color(0xFF1E3A8A).withValues(alpha: 0.4) : const Color(0xFFEFF6FF),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: IosTheme.primaryBlue.withValues(alpha: 0.3)),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(CupertinoIcons.bell_fill, size: 15, color: IosTheme.primaryBlue),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                _liveAnnouncement,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: isDark ? Colors.white : const Color(0xFF1E3A8A),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+
                     // 1. Featured Mentor Hero Banner (Indrajeet Sir's Photo & 1:1 Tagline)
                     _buildHeroBanner(context, isDark),
                     const SizedBox(height: 16),
@@ -4466,6 +4640,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     // ══════════════════════════════════════════════════════════
                     // ── SECTION 3: MENTORSHIP COURSES & PROGRAMS ──────────────
                     // ══════════════════════════════════════════════════════════
+                    if (_isFeatureEnabled('showCourses')) ...[
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
@@ -4514,6 +4689,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
                     // Render Course Cards
                     ..._courses.map((c) => _buildCourseCard(context, c, isDark)),
+                    ],
 
                     const SizedBox(height: 12),
 
@@ -4883,10 +5059,17 @@ class _LiveSessionsScreenState extends State<LiveSessionsScreen> {
     setState(() => _isLoading = true);
     final remoteClasses = await ApiService.fetchLiveClasses();
     final remoteCourses = await ApiService.fetchCourses();
+    final remoteEnrolled = widget.profile.email.isNotEmpty
+        ? await ApiService.fetchEnrolledCoursesByEmail(widget.profile.email)
+        : <String>[];
     if (mounted) {
       setState(() {
         _classes = remoteClasses;
         _courses = remoteCourses.isNotEmpty ? remoteCourses : _officialCoursesFallback;
+        if (remoteEnrolled.isNotEmpty) {
+          widget.profile.enrolledCourses = remoteEnrolled;
+          widget.profile.enrolledCourse = remoteEnrolled.first;
+        }
         _isLoading = false;
       });
     }
@@ -5214,28 +5397,49 @@ class _LiveSessionsScreenState extends State<LiveSessionsScreen> {
                                 ),
                             ],
                             const SizedBox(height: 16),
-                            SizedBox(
-                              width: double.infinity,
-                              child: CupertinoButton.filled(
-                                padding: const EdgeInsets.symmetric(vertical: 10),
-                                borderRadius: BorderRadius.circular(12),
-                                onPressed: () {
-                                  WebRedirectService.redirectToEnrollment(
-                                    context,
-                                    profile: widget.profile,
-                                    courseId: crs['id']?.toString(),
-                                    courseTitle: crs['title'],
-                                  );
-                                },
-                                child: const Row(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  children: [
-                                    Icon(CupertinoIcons.globe, size: 16, color: Colors.white),
-                                    SizedBox(width: 8),
-                                    Text('Enroll on Official Website →', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
-                                  ],
-                                ),
-                              ),
+                            Builder(
+                              builder: (context) {
+                                final crsTitle = (crs['title'] ?? '').toString();
+                                final isEnrolled = isStudentEnrolledInCourse(widget.profile, crsTitle);
+                                return SizedBox(
+                                  width: double.infinity,
+                                  child: isEnrolled
+                                      ? CupertinoButton(
+                                          color: const Color(0xFF059669),
+                                          padding: const EdgeInsets.symmetric(vertical: 10),
+                                          borderRadius: BorderRadius.circular(12),
+                                          onPressed: null,
+                                          child: const Row(
+                                            mainAxisAlignment: MainAxisAlignment.center,
+                                            children: [
+                                              Icon(CupertinoIcons.checkmark_seal_fill, size: 16, color: Colors.white),
+                                              SizedBox(width: 8),
+                                              Text('Already Enrolled in This Batch', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: Colors.white)),
+                                            ],
+                                          ),
+                                        )
+                                      : CupertinoButton.filled(
+                                          padding: const EdgeInsets.symmetric(vertical: 10),
+                                          borderRadius: BorderRadius.circular(12),
+                                          onPressed: () {
+                                            WebRedirectService.redirectToEnrollment(
+                                              context,
+                                              profile: widget.profile,
+                                              courseId: crs['id']?.toString(),
+                                              courseTitle: crs['title'],
+                                            );
+                                          },
+                                          child: const Row(
+                                            mainAxisAlignment: MainAxisAlignment.center,
+                                            children: [
+                                              Icon(CupertinoIcons.globe, size: 16, color: Colors.white),
+                                              SizedBox(width: 8),
+                                              Text('Enroll on Official Website →', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
+                                            ],
+                                          ),
+                                        ),
+                                );
+                              },
                             ),
                           ],
                         ),

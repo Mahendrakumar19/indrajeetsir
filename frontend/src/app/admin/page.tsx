@@ -580,7 +580,29 @@ export default function AdminPanel() {
   // 2. Content Control State
   const [banners, setBanners] = useState<AppBanner[]>(INITIAL_BANNERS);
   const [activeBannerModal, setActiveBannerModal] = useState<AppBanner | null>(null);
-  const [appTicker, setAppTicker] = useState('New Batch Enrollment Open for UPSC 2026 | Daily 1:1 Answer Evaluation Live');
+  const [appTicker, setAppTicker] = useState('');
+  const [appConfig, setAppConfig] = useState({
+    themePreset: 'default',
+    heroBgStart: '#0B3829',
+    heroBgEnd: '#1B634A',
+    accentColor: '#2563EB',
+    offerBadgeText: '',
+    heroTag: '1:1 PERSONAL MENTORSHIP',
+    heroTitle: 'Indrajeet Sir',
+    heroSubtitle: 'UPSC CSE Mentor • VisionIAS Faculty',
+    heroQuote: '"The process is more important than the results."',
+    maintenanceMode: false,
+    maintenanceMessage: 'Portal is under brief maintenance. Please check back in a few minutes.',
+    latestVersion: '1.0.6',
+    forceUpdate: false,
+    featureFlags: {
+      showCourses: true,
+      showResources: true,
+      showMentorChat: true,
+      showLiveClasses: true,
+    },
+  });
+  const [appConfigSaving, setAppConfigSaving] = useState(false);
 
   // App Categories Control
   const [categories, setCategories] = useState([
@@ -976,6 +998,21 @@ export default function AdminPanel() {
           if (d && typeof d === 'object' && Object.keys(d).length > 0) {
             setSiteContent((prev) => ({ ...prev, ...d }));
             try { localStorage.setItem('indrajeet_site_content', JSON.stringify(d)); } catch {}
+          }
+        })
+        .catch(() => {});
+
+      // Fetch Real-Time Mobile App OTA Config
+      fetch(`${API_URL}/app-config`)
+        .then((r) => r.json())
+        .then((d) => {
+          if (d && typeof d === 'object') {
+            if (typeof d.announcementTicker === 'string') setAppTicker(d.announcementTicker);
+            setAppConfig((prev) => ({
+              ...prev,
+              ...d,
+              featureFlags: { ...prev.featureFlags, ...(d.featureFlags || {}) },
+            }));
           }
         })
         .catch(() => {});
@@ -2322,10 +2359,210 @@ export default function AdminPanel() {
                 />
                 <button
                   className="btn-primary-admin"
-                  onClick={() => triggerAlert('Top Announcement Ticker updated live across all apps.')}
+                  disabled={appConfigSaving}
+                  onClick={async () => {
+                    setAppConfigSaving(true);
+                    try {
+                      await fetch(`${API_URL}/app-config`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ announcementTicker: appTicker }),
+                      });
+                      triggerAlert('Top Announcement Ticker published live to Mobile App!');
+                    } catch {
+                      triggerAlert('Failed to publish ticker.');
+                    } finally {
+                      setAppConfigSaving(false);
+                    }
+                  }}
                 >
-                  Publish Ticker
+                  {appConfigSaving ? 'Publishing...' : 'Publish Ticker'}
                 </button>
+              </div>
+            </div>
+
+            {/* Mobile App OTA Remote Control */}
+            <div className="admin-card" style={{ marginBottom: '2rem' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem', marginBottom: '1rem' }}>
+                <div>
+                  <h3 style={{ margin: 0 }}>Mobile App Remote Control (OTA)</h3>
+                  <p style={{ fontSize: '0.84rem', color: '#64748b', margin: '0.25rem 0 0' }}>
+                    Control Hero Banner text, Maintenance Mode, and App Modules live without Play Store updates.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="btn-primary-admin"
+                  disabled={appConfigSaving}
+                  onClick={async () => {
+                    setAppConfigSaving(true);
+                    try {
+                      await fetch(`${API_URL}/app-config`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ ...appConfig, announcementTicker: appTicker }),
+                      });
+                      triggerAlert('Mobile App OTA config saved & pushed live!');
+                    } catch {
+                      triggerAlert('Failed to save OTA config.');
+                    } finally {
+                      setAppConfigSaving(false);
+                    }
+                  }}
+                >
+                  {appConfigSaving ? 'Saving...' : 'Save App OTA Config'}
+                </button>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '0.85rem', marginBottom: '1rem' }}>
+                <div className="form-group" style={{ margin: 0 }}>
+                  <label>Hero Tagline Pill</label>
+                  <input
+                    type="text"
+                    value={appConfig.heroTag}
+                    onChange={(e) => setAppConfig({ ...appConfig, heroTag: e.target.value })}
+                  />
+                </div>
+                <div className="form-group" style={{ margin: 0 }}>
+                  <label>Hero Mentor Title</label>
+                  <input
+                    type="text"
+                    value={appConfig.heroTitle}
+                    onChange={(e) => setAppConfig({ ...appConfig, heroTitle: e.target.value })}
+                  />
+                </div>
+                <div className="form-group" style={{ margin: 0 }}>
+                  <label>Hero Subtitle</label>
+                  <input
+                    type="text"
+                    value={appConfig.heroSubtitle}
+                    onChange={(e) => setAppConfig({ ...appConfig, heroSubtitle: e.target.value })}
+                  />
+                </div>
+                <div className="form-group" style={{ margin: 0 }}>
+                  <label>Latest App Version</label>
+                  <input
+                    type="text"
+                    value={appConfig.latestVersion}
+                    onChange={(e) => setAppConfig({ ...appConfig, latestVersion: e.target.value })}
+                  />
+                </div>
+              </div>
+
+              <div className="form-group">
+                <label>Hero Quote</label>
+                <input
+                  type="text"
+                  value={appConfig.heroQuote}
+                  onChange={(e) => setAppConfig({ ...appConfig, heroQuote: e.target.value })}
+                />
+              </div>
+
+              {/* Blinkit-Style Festival Theme Presets & Colors */}
+              <div style={{ marginBottom: '1rem', padding: '0.9rem', background: '#f8fafc', borderRadius: '10px', border: '1px solid #e2e8f0' }}>
+                <label style={{ fontWeight: 700, fontSize: '0.84rem', display: 'block', marginBottom: '0.5rem' }}>
+                  1-Click Festival Theme Presets (Live App Colors)
+                </label>
+                <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '0.85rem' }}>
+                  {[
+                    { key: 'default', label: 'Default Emerald', start: '#0B3829', end: '#1B634A', accent: '#2563EB', badge: '' },
+                    { key: 'diwali', label: '🪔 Diwali Festive', start: '#7C2D12', end: '#EA580C', accent: '#D97706', badge: 'DIWALI OFFER LIVE' },
+                    { key: 'holi', label: '🎨 Holi Colors', start: '#701A75', end: '#DB2777', accent: '#9333EA', badge: 'HOLI SPECIAL' },
+                    { key: 'republic', label: '🇮🇳 Republic / Independence', start: '#1E3A8A', end: '#047857', accent: '#EA580C', badge: 'SPECIAL BATCH' },
+                    { key: 'flash', label: '⚡ Flash Sale', start: '#7F1D1D', end: '#DC2626', accent: '#DC2626', badge: 'LIMITED TIME OFFER' },
+                  ].map((preset) => (
+                    <button
+                      key={preset.key}
+                      type="button"
+                      onClick={() =>
+                        setAppConfig((prev) => ({
+                          ...prev,
+                          themePreset: preset.key,
+                          heroBgStart: preset.start,
+                          heroBgEnd: preset.end,
+                          accentColor: preset.accent,
+                          offerBadgeText: preset.badge,
+                        }))
+                      }
+                      style={{
+                        padding: '0.4rem 0.75rem',
+                        borderRadius: '8px',
+                        border: appConfig.themePreset === preset.key ? '2px solid #2563eb' : '1px solid #cbd5e1',
+                        background: `linear-gradient(135deg, ${preset.start}, ${preset.end})`,
+                        color: '#ffffff',
+                        fontSize: '0.78rem',
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '0.75rem' }}>
+                  <div className="form-group" style={{ margin: 0 }}>
+                    <label style={{ fontSize: '0.78rem' }}>Hero Start Color</label>
+                    <input
+                      type="color"
+                      value={appConfig.heroBgStart}
+                      onChange={(e) => setAppConfig({ ...appConfig, themePreset: 'custom', heroBgStart: e.target.value })}
+                      style={{ height: '38px', padding: '2px', width: '100%' }}
+                    />
+                  </div>
+                  <div className="form-group" style={{ margin: 0 }}>
+                    <label style={{ fontSize: '0.78rem' }}>Hero End Color</label>
+                    <input
+                      type="color"
+                      value={appConfig.heroBgEnd}
+                      onChange={(e) => setAppConfig({ ...appConfig, themePreset: 'custom', heroBgEnd: e.target.value })}
+                      style={{ height: '38px', padding: '2px', width: '100%' }}
+                    />
+                  </div>
+                  <div className="form-group" style={{ margin: 0 }}>
+                    <label style={{ fontSize: '0.78rem' }}>Offer Pill Badge Text</label>
+                    <input
+                      type="text"
+                      placeholder="e.g. FLAT 50% OFF"
+                      value={appConfig.offerBadgeText}
+                      onChange={(e) => setAppConfig({ ...appConfig, offerBadgeText: e.target.value })}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', gap: '1.5rem', flexWrap: 'wrap', padding: '0.85rem', background: '#f8fafc', borderRadius: '10px', border: '1px solid #e2e8f0' }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontWeight: 700, fontSize: '0.85rem', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={appConfig.maintenanceMode}
+                    onChange={(e) => setAppConfig({ ...appConfig, maintenanceMode: e.target.checked })}
+                  />
+                  <span>Maintenance Mode (Pause App)</span>
+                </label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontWeight: 600, fontSize: '0.85rem', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={appConfig.featureFlags.showCourses}
+                    onChange={(e) => setAppConfig({ ...appConfig, featureFlags: { ...appConfig.featureFlags, showCourses: e.target.checked } })}
+                  />
+                  <span>Show Courses</span>
+                </label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontWeight: 600, fontSize: '0.85rem', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={appConfig.featureFlags.showResources}
+                    onChange={(e) => setAppConfig({ ...appConfig, featureFlags: { ...appConfig.featureFlags, showResources: e.target.checked } })}
+                  />
+                  <span>Show PDF Resources</span>
+                </label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontWeight: 600, fontSize: '0.85rem', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={appConfig.featureFlags.showMentorChat}
+                    onChange={(e) => setAppConfig({ ...appConfig, featureFlags: { ...appConfig.featureFlags, showMentorChat: e.target.checked } })}
+                  />
+                  <span>Show 1:1 Mentor Chat</span>
+                </label>
               </div>
             </div>
 

@@ -16,6 +16,58 @@ const RESOURCES_FILE = path.join(DATA_DIR, 'resources.json');
 const FAQS_FILE = path.join(DATA_DIR, 'faqs.json');
 const SETTINGS_FILE = path.join(DATA_DIR, 'site_settings.json');
 const COURSES_FILE = path.join(DATA_DIR, 'courses.json');
+const APP_CONFIG_FILE = path.join(DATA_DIR, 'app_config.json');
+
+const DEFAULT_APP_CONFIG = {
+  announcementTicker: '',
+  themePreset: 'default',
+  heroBgStart: '#0B3829',
+  heroBgEnd: '#1B634A',
+  accentColor: '#2563EB',
+  offerBadgeText: '',
+  heroTag: '1:1 PERSONAL MENTORSHIP',
+  heroTitle: 'Indrajeet Sir',
+  heroSubtitle: 'UPSC CSE Mentor • VisionIAS Faculty',
+  heroQuote: '"The process is more important than the results."',
+  maintenanceMode: false,
+  maintenanceMessage: 'Portal is under brief maintenance. Please check back in a few minutes.',
+  latestVersion: '1.0.6',
+  minSupportedVersion: '1.0.0',
+  forceUpdate: false,
+  updateUrl: 'https://play.google.com/store/apps/details?id=com.nighwantech.indrajeetsir',
+  supportPhone: '+91 98734 86158',
+  supportWhatsapp: 'https://wa.me/919873486158',
+  featureFlags: {
+    showCourses: true,
+    showResources: true,
+    showMentorChat: true,
+    showLiveClasses: true,
+  },
+};
+
+function loadPersistedAppConfig(): Record<string, any> {
+  try {
+    if (fs.existsSync(APP_CONFIG_FILE)) {
+      const content = fs.readFileSync(APP_CONFIG_FILE, 'utf-8');
+      const parsed = JSON.parse(content);
+      if (parsed && typeof parsed === 'object') return { ...DEFAULT_APP_CONFIG, ...parsed };
+    }
+  } catch (err) {
+    console.warn('⚠️ Could not load app config from disk:', err);
+  }
+  return { ...DEFAULT_APP_CONFIG };
+}
+
+function savePersistedAppConfig(config: Record<string, any>): void {
+  try {
+    if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(APP_CONFIG_FILE, JSON.stringify(config, null, 2), 'utf-8');
+  } catch (err) {
+    console.warn('⚠️ Could not save app config to disk:', err);
+  }
+}
+
+let fallbackAppConfig = loadPersistedAppConfig();
 
 function loadPersistedSettings(): Record<string, any> {
   try {
@@ -946,6 +998,18 @@ export class AppController {
     fallbackSettings = { ...fallbackSettings, ...body };
     savePersistedSettings(fallbackSettings);
     return { success: true, settings: fallbackSettings };
+  }
+
+  @Get('app-config')
+  getAppConfig() {
+    return fallbackAppConfig;
+  }
+
+  @Post('app-config')
+  updateAppConfig(@Body() body: Record<string, any>) {
+    fallbackAppConfig = { ...fallbackAppConfig, ...body };
+    savePersistedAppConfig(fallbackAppConfig);
+    return { success: true, config: fallbackAppConfig };
   }
 
   @Delete('courses/:id')
