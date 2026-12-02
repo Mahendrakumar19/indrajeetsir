@@ -413,6 +413,7 @@ export default function CoursesPage() {
           email: result.student.email || studentEmail,
           phone: studentPhone,
           attempt: attemptYear,
+          enrolledCourse: result.student.enrolledCourse || selectedCourse?.title,
         });
       }
 

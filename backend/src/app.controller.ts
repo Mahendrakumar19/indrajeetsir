@@ -300,8 +300,10 @@ export class AppController {
         name: user.name,
       });
 
-      const enrolledCourses = (user.enrollments || []).map((e: any) => e.course?.title).filter(Boolean);
-      const primaryCourse = enrolledCourses[0] || '1:1 Comprehensive UPSC Mentorship 2026-27';
+      const dbEnrolled = (user.enrollments || []).map((e: any) => e.course?.title).filter(Boolean);
+      const paidCourses = await this.getPaidCourseTitlesForEmail(user.email);
+      const enrolledCourses = Array.from(new Set([...dbEnrolled, ...paidCourses]));
+      const primaryCourse = enrolledCourses[0] || 'Self-Registered Aspirant (Awaiting Batch Enrollment)';
 
       const studentObj = {
         id: user.id,
@@ -569,21 +571,67 @@ export class AppController {
   }
 
   // ── Students Management ───────────────────────────────────────────────────
+  private async getPaidCourseTitlesForEmail(email: string): Promise<string[]> {
+    try {
+      const cleanEmail = (email || '').trim().toLowerCase();
+      if (!cleanEmail) return [];
+      const payments = await this.prisma.payment.findMany({
+        where: { userEmail: cleanEmail, status: 'SUCCESS' },
+        orderBy: { createdAt: 'desc' },
+      });
+      const titles: string[] = [];
+      for (const p of payments) {
+        const fc = fallbackCourses.find((c) => c.id === p.courseId || c.title === p.courseId);
+        if (fc?.title) {
+          titles.push(fc.title);
+          continue;
+        }
+        try {
+          const dbCourse = await this.prisma.course.findUnique({ where: { id: p.courseId } });
+          if (dbCourse?.title) titles.push(dbCourse.title);
+        } catch {}
+      }
+      return Array.from(new Set(titles));
+    } catch {
+      return [];
+    }
+  }
+
   @Get('students')
   async getStudents() {
     try {
-      const users = await this.prisma.user.findMany({
-        where: { role: 'STUDENT' },
-        include: {
-          enrollments: {
-            include: { course: true },
+      const [users, successPayments, dbCourses] = await Promise.all([
+        this.prisma.user.findMany({
+          where: { role: 'STUDENT' },
+          include: {
+            enrollments: {
+              include: { course: true },
+            },
           },
-        },
-        orderBy: { createdAt: 'desc' },
-      });
+          orderBy: { createdAt: 'desc' },
+        }),
+        this.prisma.payment.findMany({
+          where: { status: 'SUCCESS' },
+          orderBy: { createdAt: 'desc' },
+        }).catch(() => []),
+        this.prisma.course.findMany().catch(() => []),
+      ]);
+
       if (users.length > 0) {
         return users.map((u: any) => {
-          const courseNames = (u.enrollments || []).map((e: any) => e.course?.title).filter(Boolean);
+          const dbEnrolled = (u.enrollments || []).map((e: any) => e.course?.title).filter(Boolean);
+          const userEmail = (u.email || '').trim().toLowerCase();
+          const paidTitles = (successPayments as any[])
+            .filter((p) => (p.userEmail || '').trim().toLowerCase() === userEmail)
+            .map((p) => {
+              const fc = fallbackCourses.find((c) => c.id === p.courseId || c.title === p.courseId);
+              if (fc?.title) return fc.title;
+              const dbc = (dbCourses as any[]).find((c) => c.id === p.courseId);
+              return dbc?.title || null;
+            })
+            .filter(Boolean) as string[];
+
+          const courseNames = Array.from(new Set([...dbEnrolled, ...paidTitles]));
           return {
             id: u.id,
             name: u.name,
@@ -593,7 +641,7 @@ export class AppController {
             attempt: u.attempt || '2027',
             optionalSubject: u.optionalSubject || 'Public Administration',
             avatarKey: u.avatarKey || 'ias_officer',
-            course: courseNames[0] || '1:1 Comprehensive UPSC Mentorship',
+            course: courseNames[0] || 'Self-Registered Aspirant (Awaiting Batch Enrollment)',
             courses: courseNames,
             joinedDate: u.createdAt.toISOString().slice(0, 10),
           };
@@ -1234,24 +1282,53 @@ export class AppController {
         // 4. Enroll Student in Course
         let courseTitle = 'UPSC 1:1 Mentorship';
         try {
-          const course = await this.prisma.course.findUnique({ where: { id: body.courseId } });
-          if (course) courseTitle = course.title;
+          const fc = fallbackCourses.find((c) => c.id === body.courseId || c.title === body.courseId);
+          if (fc?.title) courseTitle = fc.title;
 
-          await this.prisma.enrollment.upsert({
+          let course = await this.prisma.course.findFirst({
             where: {
-              userId_courseId: {
-                userId: user.id,
-                courseId: body.courseId,
-              },
-            },
-            update: {},
-            create: {
-              userId: user.id,
-              courseId: body.courseId,
-              organizationId: org.id,
+              OR: [
+                { id: body.courseId },
+                ...(fc?.title ? [{ title: fc.title }] : []),
+              ],
             },
           });
-        } catch {}
+
+          if (!course && fc) {
+            course = await this.prisma.course.create({
+              data: {
+                id: body.courseId,
+                title: fc.title,
+                description: fc.description || '',
+                price: Number(fc.price) || verifiedAmount,
+                thumbnail: fc.thumbnail,
+                instructor: fc.instructor || 'Indrajeet Sir',
+                published: true,
+                organizationId: org.id,
+              },
+            }).catch(() => null);
+          }
+
+          if (course) {
+            courseTitle = course.title;
+            await this.prisma.enrollment.upsert({
+              where: {
+                userId_courseId: {
+                  userId: user.id,
+                  courseId: course.id,
+                },
+              },
+              update: {},
+              create: {
+                userId: user.id,
+                courseId: course.id,
+                organizationId: org.id,
+              },
+            });
+          }
+        } catch (err) {
+          console.warn('⚠️ Enrollment upsert error after payment:', (err as Error).message);
+        }
 
         // 5. Send automated onboarding email with login credentials and download link
         try {
@@ -1269,6 +1346,7 @@ export class AppController {
           student: {
             email: user.email,
             name: user.name,
+            enrolledCourse: courseTitle,
           },
         };
       }
