@@ -511,14 +511,19 @@ export class AppController {
 
     try {
       // Strictly require an ADMIN user (never match a STUDENT account)
-      const admin = inputEmail
-        ? await this.prisma.user.findFirst({
+      let admin: any = null;
+      if (inputEmail) {
+        try {
+          admin = await this.prisma.user.findFirst({
             where: {
               email: inputEmail,
               role: 'ADMIN',
             },
-          })
-        : null;
+          });
+        } catch (dbErr: any) {
+          console.warn('⚠️ Admin DB lookup skipped (using env fallback):', dbErr?.code || dbErr?.message);
+        }
+      }
 
       let isAuthenticated = false;
 
