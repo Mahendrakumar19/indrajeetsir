@@ -1,0 +1,23 @@
+[
+  {
+    "id": "page-pyqs",
+    "title": "PYQs (Previous Year Questions)",
+    "slug": "pyqs",
+    "description": "Year-wise UPSC Prelims & Mains previous year question papers, theme analyses, and reverse-engineering PDFs.",
+    "createdAt": "2026-12-23T09:27:14.263Z"
+  },
+  {
+    "id": "page-study-notes",
+    "title": "Micro-Syllabus & Notes",
+    "slug": "study-notes",
+    "description": "Curated GS micro-syllabus blueprints, revision notes, and value-addition worksheets by Indrajeet Sir.",
+    "createdAt": "2026-12-23T09:27:14.264Z"
+  },
+  {
+    "id": "page-model-copies",
+    "title": "Model Copies & Brochures",
+    "slug": "model-copies",
+    "description": "Evaluated Mains answer copies, mentorship brochures, and official roadmap documents.",
+    "createdAt": "2026-12-23T09:27:14.264Z"
+  }
+]

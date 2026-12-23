@@ -13,6 +13,7 @@ import path from 'node:path';
 const DATA_DIR = path.join(process.cwd(), 'data');
 const MESSAGES_FILE = path.join(DATA_DIR, 'messages.json');
 const RESOURCES_FILE = path.join(DATA_DIR, 'resources.json');
+const RESOURCE_PAGES_FILE = path.join(DATA_DIR, 'resource_pages.json');
 const FAQS_FILE = path.join(DATA_DIR, 'faqs.json');
 const SETTINGS_FILE = path.join(DATA_DIR, 'site_settings.json');
 const COURSES_FILE = path.join(DATA_DIR, 'courses.json');
@@ -156,12 +157,84 @@ function getNextAttemptYear(): string {
   return String(new Date().getFullYear() + 1);
 }
 
+function toResourceSlug(text: string): string {
+  return String(text || '')
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9\s-]/g, '')
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '') || `page-${Date.now()}`;
+}
+
+function loadPersistedResourcePages(): any[] {
+  try {
+    if (fs.existsSync(RESOURCE_PAGES_FILE)) {
+      const content = fs.readFileSync(RESOURCE_PAGES_FILE, 'utf-8');
+      const parsed = JSON.parse(content);
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch (err) {
+    console.warn('⚠️ Could not load persisted resource pages from disk:', err);
+  }
+
+  const initial = [
+    {
+      id: 'page-pyqs',
+      title: 'PYQs (Previous Year Questions)',
+      slug: 'pyqs',
+      description: 'Year-wise UPSC Prelims & Mains previous year question papers, theme analyses, and reverse-engineering PDFs.',
+      createdAt: new Date().toISOString(),
+    },
+    {
+      id: 'page-study-notes',
+      title: 'Micro-Syllabus & Notes',
+      slug: 'study-notes',
+      description: 'Curated GS micro-syllabus blueprints, revision notes, and value-addition worksheets by Indrajeet Sir.',
+      createdAt: new Date().toISOString(),
+    },
+    {
+      id: 'page-model-copies',
+      title: 'Model Copies & Brochures',
+      slug: 'model-copies',
+      description: 'Evaluated Mains answer copies, mentorship brochures, and official roadmap documents.',
+      createdAt: new Date().toISOString(),
+    },
+  ];
+  savePersistedResourcePages(initial);
+  return initial;
+}
+
+function savePersistedResourcePages(pages: any[]) {
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    fs.writeFileSync(RESOURCE_PAGES_FILE, JSON.stringify(pages, null, 2), 'utf-8');
+  } catch (err) {
+    console.error('⚠️ Could not save resource pages to disk:', err);
+  }
+}
+
+function inferPageSlug(resource: any): string {
+  if (resource?.pageSlug && String(resource.pageSlug).trim()) {
+    return toResourceSlug(resource.pageSlug);
+  }
+  const tag = String(resource?.tag || '').toLowerCase();
+  const title = String(resource?.title || '').toLowerCase();
+  if (tag.includes('pyq') || title.includes('pyq')) return 'pyqs';
+  if (tag.includes('model') || tag.includes('brochure') || tag.includes('sample')) return 'model-copies';
+  return 'study-notes';
+}
+
 function loadPersistedResources(): any[] {
   try {
     if (fs.existsSync(RESOURCES_FILE)) {
       const content = fs.readFileSync(RESOURCES_FILE, 'utf-8');
       const parsed = JSON.parse(content);
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      if (Array.isArray(parsed)) {
+        return parsed.map((r: any) => ({ ...r, pageSlug: inferPageSlug(r) }));
+      }
     }
   } catch (err) {
     console.warn('⚠️ Could not load persisted resources from disk:', err);
@@ -173,6 +246,7 @@ function loadPersistedResources(): any[] {
       title: 'UPSC 2027 Master Micro-Syllabus & 600+ Topic Blueprint',
       description: 'Topic-wise breakdown of GS Paper 1, 2, 3 and 4 with direct PYQ trend tags and core keywords.',
       tag: 'Micro-Syllabus',
+      pageSlug: 'study-notes',
       size: '2.4 MB',
       fileUrl: 'https://indrajeetsir.com/Course_Brochure_Indrajeet_Sir.pdf',
     },
@@ -181,6 +255,7 @@ function loadPersistedResources(): any[] {
       title: 'Indrajeet Sir Model Evaluated Mains Answer Copy (GS 2 & Ethics)',
       description: 'Real evaluated copies with Intro-Body-Conclusion framework, 2nd ARC citations, and case law value addition.',
       tag: 'Model Copies',
+      pageSlug: 'model-copies',
       size: '3.8 MB',
       fileUrl: 'https://indrajeetsir.com/Course_Brochure_Indrajeet_Sir.pdf',
     },
@@ -189,6 +264,7 @@ function loadPersistedResources(): any[] {
       title: 'Prelims PYQ Reverse Engineering Framework & Theme Mapping',
       description: 'Strategic guide on how past 10-year UPSC questions predict upcoming themes and option-elimination tactics.',
       tag: 'PYQ Strategy',
+      pageSlug: 'pyqs',
       size: '1.9 MB',
       fileUrl: 'https://indrajeetsir.com/Course_Brochure_Indrajeet_Sir.pdf',
     },
@@ -197,6 +273,7 @@ function loadPersistedResources(): any[] {
       title: 'Official UPSC CSE Mentorship Brochure & Roadmap 2026-27',
       description: 'Complete program curriculum, 5-Pillar methodology, 16 test series timeline and mentor guidance framework.',
       tag: 'Official Brochure',
+      pageSlug: 'model-copies',
       size: '4.2 MB',
       fileUrl: 'https://indrajeetsir.com/Course_Brochure_Indrajeet_Sir.pdf',
     },
@@ -251,6 +328,7 @@ let fallbackLiveClasses: any[] = [];
 let fallbackCourses: any[] = loadPersistedCourses();
 
 let fallbackResources: any[] = loadPersistedResources();
+let fallbackResourcePages: any[] = loadPersistedResourcePages();
 let fallbackMessages: any[] = loadPersistedMessages();
 let fallbackPayments: any[] = [];
 let fallbackNotifications: any[] = [];
@@ -1097,32 +1175,175 @@ export class AppController {
       '.webp': 'image/webp',
       '.gif': 'image/gif',
       '.svg': 'image/svg+xml',
+      '.pdf': 'application/pdf',
     };
     res.setHeader('Content-Type', mimeMap[ext] || 'application/octet-stream');
     res.setHeader('Cache-Control', 'public, max-age=31536000');
     return res.send(fs.readFileSync(filePath));
   }
 
-  // ── Free Study Resources & Value Addition PDFs ─────────────────────────────
+  // ── Free Study Resources & Dedicated Resource Pages (e.g. PYQs) ────────────
+  @Get('resource-pages')
+  getResourcePages() {
+    return fallbackResourcePages.map((p) => ({
+      ...p,
+      resourceCount: fallbackResources.filter((r) => inferPageSlug(r) === p.slug).length,
+    }));
+  }
+
+  @Post('resource-pages')
+  addResourcePage(@Body() body: { title: string; slug?: string; description?: string }) {
+    const title = String(body?.title || '').trim();
+    if (!title) {
+      throw new BadRequestException('Page title is required.');
+    }
+    const baseSlug = toResourceSlug(body?.slug?.trim() || title);
+    let uniqueSlug = baseSlug;
+    let counter = 2;
+    while (fallbackResourcePages.some((p) => p.slug === uniqueSlug)) {
+      uniqueSlug = `${baseSlug}-${counter++}`;
+    }
+
+    const page = {
+      id: `page-${Date.now()}`,
+      title,
+      slug: uniqueSlug,
+      description: String(body?.description || '').trim(),
+      createdAt: new Date().toISOString(),
+    };
+    fallbackResourcePages.push(page);
+    savePersistedResourcePages(fallbackResourcePages);
+    return { success: true, page: { ...page, resourceCount: 0 } };
+  }
+
+  @Post('resource-pages/:id')
+  updateResourcePage(
+    @Param('id') id: string,
+    @Body() body: { title?: string; slug?: string; description?: string },
+  ) {
+    const idx = fallbackResourcePages.findIndex((p) => p.id === id);
+    if (idx === -1) {
+      throw new BadRequestException('Resource page not found.');
+    }
+    const existing = fallbackResourcePages[idx];
+    const nextTitle = body?.title !== undefined ? String(body.title).trim() : existing.title;
+    if (!nextTitle) {
+      throw new BadRequestException('Page title cannot be empty.');
+    }
+
+    let nextSlug = existing.slug;
+    if (body?.slug !== undefined && String(body.slug).trim()) {
+      const candidate = toResourceSlug(body.slug);
+      if (candidate !== existing.slug && fallbackResourcePages.some((p) => p.slug === candidate && p.id !== id)) {
+        throw new BadRequestException(`Slug "${candidate}" is already used by another page.`);
+      }
+      nextSlug = candidate;
+    }
+
+    const updated = {
+      ...existing,
+      title: nextTitle,
+      slug: nextSlug,
+      description: body?.description !== undefined ? String(body.description).trim() : existing.description,
+    };
+    fallbackResourcePages[idx] = updated;
+    savePersistedResourcePages(fallbackResourcePages);
+
+    if (nextSlug !== existing.slug) {
+      fallbackResources = fallbackResources.map((r) =>
+        inferPageSlug(r) === existing.slug ? { ...r, pageSlug: nextSlug } : r,
+      );
+      savePersistedResources(fallbackResources);
+    }
+
+    return {
+      success: true,
+      page: {
+        ...updated,
+        resourceCount: fallbackResources.filter((r) => inferPageSlug(r) === updated.slug).length,
+      },
+    };
+  }
+
+  @Delete('resource-pages/:id')
+  deleteResourcePage(@Param('id') id: string) {
+    const target = fallbackResourcePages.find((p) => p.id === id);
+    if (!target) {
+      return { success: false, message: 'Resource page not found.' };
+    }
+    fallbackResourcePages = fallbackResourcePages.filter((p) => p.id !== id);
+    savePersistedResourcePages(fallbackResourcePages);
+    // Keep PDFs accessible by moving them to 'general' or first remaining page
+    const fallbackSlug = fallbackResourcePages[0]?.slug || 'general';
+    fallbackResources = fallbackResources.map((r) =>
+      inferPageSlug(r) === target.slug ? { ...r, pageSlug: fallbackSlug } : r,
+    );
+    savePersistedResources(fallbackResources);
+    return { success: true };
+  }
+
   @Get('resources')
-  getResources() {
-    return fallbackResources;
+  getResources(@Query('pageSlug') pageSlug?: string) {
+    const normalized = fallbackResources.map((r) => ({ ...r, pageSlug: inferPageSlug(r) }));
+    if (pageSlug && pageSlug.trim() && pageSlug.trim() !== 'all') {
+      const slug = toResourceSlug(pageSlug);
+      return normalized.filter((r) => r.pageSlug === slug);
+    }
+    return normalized;
   }
 
   @Post('resources')
-  addResource(@Body() body: { title: string; description?: string; tag?: string; size?: string; fileUrl: string; fileName?: string }) {
+  addResource(
+    @Body()
+    body: {
+      id?: string;
+      title: string;
+      description?: string;
+      tag?: string;
+      pageSlug?: string;
+      size?: string;
+      fileUrl: string;
+      fileName?: string;
+    },
+  ) {
     const resItem = {
-      id: `pdf-${Date.now()}`,
-      title: body.title,
+      id: body.id || `pdf-${Date.now()}`,
+      title: String(body.title || '').trim(),
       description: body.description || '',
       tag: body.tag || 'Study Material',
+      pageSlug: body.pageSlug ? toResourceSlug(body.pageSlug) : inferPageSlug(body),
       size: body.size || '2.5 MB',
       fileUrl: body.fileUrl,
       fileName: body.fileName,
+      createdAt: new Date().toISOString(),
     };
-    fallbackResources.unshift(resItem);
+    fallbackResources = [resItem, ...fallbackResources.filter((r) => r.id !== resItem.id)];
     savePersistedResources(fallbackResources);
     return { success: true, resource: resItem };
+  }
+
+  @Post('resources/:id')
+  updateResource(
+    @Param('id') id: string,
+    @Body() body: { title?: string; description?: string; tag?: string; pageSlug?: string; fileUrl?: string; size?: string },
+  ) {
+    const idx = fallbackResources.findIndex((r) => r.id === id);
+    if (idx === -1) {
+      throw new BadRequestException('Resource not found.');
+    }
+    const existing = fallbackResources[idx];
+    const updated = {
+      ...existing,
+      title: body.title !== undefined ? String(body.title).trim() : existing.title,
+      description: body.description !== undefined ? String(body.description) : existing.description,
+      tag: body.tag !== undefined ? String(body.tag) : existing.tag,
+      pageSlug: body.pageSlug !== undefined ? toResourceSlug(body.pageSlug) : inferPageSlug(existing),
+      fileUrl: body.fileUrl !== undefined ? String(body.fileUrl) : existing.fileUrl,
+      size: body.size !== undefined ? String(body.size) : existing.size,
+    };
+    fallbackResources[idx] = updated;
+    savePersistedResources(fallbackResources);
+    return { success: true, resource: updated };
   }
 
   @Delete('resources/:id')

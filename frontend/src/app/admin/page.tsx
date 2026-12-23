@@ -541,13 +541,43 @@ export default function AdminPanel() {
     title: string;
     description: string;
     tag: string;
+    pageSlug?: string;
     size: string;
     fileUrl: string;
     fileName?: string;
   }>>([]);
+  const [resourcePages, setResourcePages] = useState<Array<{
+    id: string;
+    title: string;
+    slug: string;
+    description: string;
+    resourceCount?: number;
+  }>>([]);
+  const [pageForm, setPageForm] = useState({ title: '', slug: '', description: '' });
+  const [pageSaving, setPageSaving] = useState(false);
+  const [resourceFilterSlug, setResourceFilterSlug] = useState<string>('all');
+  const [editPdfModal, setEditPdfModal] = useState<{
+    id: string;
+    title: string;
+    description: string;
+    tag: string;
+    pageSlug: string;
+  } | null>(null);
 
-  // PDF Upload Form State
-  const [pdfForm, setPdfForm] = useState({ title: '', description: '', tag: 'Mains Notes', file: null as File | null });
+  // PDF Upload Form & Bulk Queue State
+  const [pdfForm, setPdfForm] = useState({ title: '', description: '', tag: 'PYQ Paper', pageSlug: 'pyqs', file: null as File | null });
+  const [bulkPdfQueue, setBulkPdfQueue] = useState<Array<{
+    localId: string;
+    file: File;
+    title: string;
+    description: string;
+    tag: string;
+    pageSlug: string;
+    sizeLabel: string;
+    status: 'pending' | 'uploading' | 'done' | 'error';
+    error?: string;
+  }>>([]);
+  const [bulkProgress, setBulkProgress] = useState('');
   const [pdfUploading, setPdfUploading] = useState(false);
 
   // 0.2 Legal Pages Content State (Terms, Privacy, Disclaimers)
@@ -809,13 +839,22 @@ export default function AdminPanel() {
         } catch {}
       }
 
-      // Fetch live resources from API
+      // Fetch live resources & resource pages from API
       fetch(`${API_URL}/resources`)
         .then((r) => r.json())
         .then((data) => {
           if (Array.isArray(data)) {
             setPdfList(data);
             try { localStorage.setItem('indrajeet_pdf_list', JSON.stringify(data)); } catch {}
+          }
+        })
+        .catch(() => {});
+
+      fetch(`${API_URL}/resource-pages`)
+        .then((r) => r.json())
+        .then((data) => {
+          if (Array.isArray(data)) {
+            setResourcePages(data);
           }
         })
         .catch(() => {});
@@ -1628,99 +1667,310 @@ export default function AdminPanel() {
     }
   };
 
-  // ── 7. PDF STUDY MATERIAL ACTIONS ──────────────────────────────────────────
+  // ── 7. PDF STUDY MATERIAL & RESOURCE PAGES ACTIONS ─────────────────────────
+
+  const refreshResourcesAndPages = async (showToast = false) => {
+    try {
+      const [resR, pagesR] = await Promise.all([
+        fetch(`${API_URL}/resources`),
+        fetch(`${API_URL}/resource-pages`),
+      ]);
+      const resData = await resR.json();
+      const pagesData = await pagesR.json();
+      if (Array.isArray(resData)) {
+        setPdfList(resData);
+        try { localStorage.setItem('indrajeet_pdf_list', JSON.stringify(resData)); } catch {}
+      }
+      if (Array.isArray(pagesData)) {
+        setResourcePages(pagesData);
+      }
+      if (showToast) triggerAlert('Resource pages and PDF list refreshed from server.');
+    } catch {
+      if (showToast) triggerAlert('Could not fetch server resources.');
+    }
+  };
+
+  const handleCreateResourcePage = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pageForm.title.trim()) {
+      alert('Please enter a page title (e.g. PYQs 2015-2026).');
+      return;
+    }
+    setPageSaving(true);
+    try {
+      const res = await fetch(`${API_URL}/resource-pages`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: pageForm.title.trim(),
+          slug: pageForm.slug.trim() || undefined,
+          description: pageForm.description.trim(),
+        }),
+      });
+      const json = await res.json();
+      if (res.ok && json?.success && json?.page) {
+        setResourcePages((prev) => [...prev, json.page]);
+        setPdfForm((prev) => ({ ...prev, pageSlug: json.page.slug }));
+        setPageForm({ title: '', slug: '', description: '' });
+        triggerAlert(`Resource page "/resources/${json.page.slug}" created!`);
+      } else {
+        alert(json?.message || 'Could not create resource page.');
+      }
+    } catch {
+      alert('Network error while creating resource page.');
+    } finally {
+      setPageSaving(false);
+    }
+  };
+
+  const handleDeleteResourcePage = async (id: string, title: string) => {
+    if (!confirm(`Delete resource page "${title}"? PDFs inside it will be moved to another page and won't be deleted.`)) {
+      return;
+    }
+    try {
+      const res = await fetch(`${API_URL}/resource-pages/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      const json = await res.json();
+      if (res.ok && json?.success) {
+        await refreshResourcesAndPages(false);
+        setResourceFilterSlug('all');
+        triggerAlert(`Page "${title}" removed.`);
+      } else {
+        alert(json?.message || 'Failed to delete page.');
+      }
+    } catch {
+      alert('Network error while deleting page.');
+    }
+  };
+
+  const titleFromFileName = (fileName: string): string =>
+    fileName
+      .replace(/\.pdf$/i, '')
+      .replace(/[_-]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim() || 'Untitled PDF';
+
+  const handleSelectPdfFiles = (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    const defaultSlug = pdfForm.pageSlug || resourcePages[0]?.slug || 'study-notes';
+    const nextItems: Array<{
+      localId: string;
+      file: File;
+      title: string;
+      description: string;
+      tag: string;
+      pageSlug: string;
+      sizeLabel: string;
+      status: 'pending' | 'uploading' | 'done' | 'error';
+      error?: string;
+    }> = [];
+    const skipped: string[] = [];
+
+    Array.from(files).forEach((file, idx) => {
+      const isPdf = file.name.toLowerCase().endsWith('.pdf') || file.type === 'application/pdf';
+      const sizeMB = file.size / (1024 * 1024);
+      if (!isPdf) {
+        skipped.push(`${file.name} (not a PDF)`);
+        return;
+      }
+      if (sizeMB > 45) {
+        skipped.push(`${file.name} (${sizeMB.toFixed(1)} MB > 45 MB limit)`);
+        return;
+      }
+      nextItems.push({
+        localId: `q-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
+        file,
+        title: titleFromFileName(file.name),
+        description: pdfForm.description.trim(),
+        tag: pdfForm.tag,
+        pageSlug: defaultSlug,
+        sizeLabel: sizeMB < 0.1 ? `${Math.max(1, Math.round(file.size / 1024))} KB` : `${sizeMB.toFixed(1)} MB`,
+        status: 'pending',
+      });
+    });
+
+    if (nextItems.length > 0) {
+      setBulkPdfQueue((prev) => [...prev, ...nextItems]);
+    }
+    if (skipped.length > 0) {
+      alert(`Skipped files:\n${skipped.join('\n')}`);
+    }
+    const fileInput = document.getElementById('admin-pdf-file-input') as HTMLInputElement | null;
+    if (fileInput) fileInput.value = '';
+  };
+
+  const handleApplyBatchDefaults = () => {
+    const defaultSlug = pdfForm.pageSlug || resourcePages[0]?.slug || 'study-notes';
+    setBulkPdfQueue((prev) =>
+      prev.map((item) =>
+        item.status === 'done'
+          ? item
+          : {
+              ...item,
+              pageSlug: defaultSlug,
+              tag: pdfForm.tag,
+              description: pdfForm.description.trim() ? pdfForm.description.trim() : item.description,
+            }
+      )
+    );
+  };
 
   const handleUploadPdf = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!pdfForm.file || !pdfForm.title.trim()) {
-      alert('Please provide a PDF title and choose a .pdf file.');
+    const pendingItems = bulkPdfQueue.filter((item) => item.status !== 'done');
+    if (pendingItems.length === 0) {
+      alert('Please select one or more .pdf files first.');
       return;
     }
 
-    // Client-side file size check: Warn if > 45MB
-    const fileSizeMB = pdfForm.file.size / (1024 * 1024);
-    if (fileSizeMB > 45) {
-      alert(`The selected PDF is ${fileSizeMB.toFixed(1)} MB. Maximum allowed upload size is 45 MB.`);
+    const emptyTitleItem = pendingItems.find((i) => !i.title.trim());
+    if (emptyTitleItem) {
+      alert(`Please enter a title for "${emptyTitleItem.file.name}".`);
       return;
     }
 
     setPdfUploading(true);
+    let successCount = 0;
+    let failCount = 0;
+
     try {
-      const data = new FormData();
-      data.append('file', pdfForm.file);
-      data.append('title', pdfForm.title.trim());
-      data.append('tag', pdfForm.tag);
-      data.append('description', pdfForm.description.trim());
+      for (let i = 0; i < pendingItems.length; i++) {
+        const item = pendingItems[i];
+        setBulkProgress(`Uploading ${i + 1} / ${pendingItems.length}: ${item.title}`);
+        setBulkPdfQueue((prev) =>
+          prev.map((q) => (q.localId === item.localId ? { ...q, status: 'uploading', error: undefined } : q))
+        );
 
-      const res = await fetch('/api/upload-pdf', {
-        method: 'POST',
-        body: data,
-      });
-
-      const textResponse = await res.text();
-      let json: {
-        success?: boolean;
-        message?: string;
-        data?: {
-          id: string;
-          title: string;
-          description: string;
-          tag: string;
-          size: string;
-          fileUrl: string;
-          fileName?: string;
-        };
-      } | null = null;
-      try {
-        json = JSON.parse(textResponse);
-      } catch {
-        if (res.status === 413 || textResponse.includes('413') || textResponse.includes('Request Entity Too Large')) {
-          throw new Error('File size too large (413). Please increase client_max_body_size in Nginx or choose a file under 10MB.');
-        }
-        throw new Error(`Server returned HTML error (${res.status} ${res.statusText}).`);
-      }
-
-      if (json && json.success && json.data) {
-        const newPdf = json.data;
-        setPdfList((prev) => {
-          const updated = [newPdf, ...prev.filter((p) => p.id !== newPdf.id)];
-          try { localStorage.setItem('indrajeet_pdf_list', JSON.stringify(updated)); } catch {}
-          return updated;
-        });
-        setPdfForm({ title: '', description: '', tag: 'Mains Notes', file: null });
-        triggerAlert(`PDF "${newPdf.title}" successfully uploaded as /uploads/${newPdf.fileName}!`);
         try {
-          fetch(`${API_URL}/resources`, {
+          const data = new FormData();
+          data.append('file', item.file);
+          data.append('title', item.title.trim());
+          data.append('tag', item.tag || 'Study Material');
+          data.append('pageSlug', item.pageSlug || pdfForm.pageSlug || 'study-notes');
+          data.append('description', item.description.trim());
+
+          const res = await fetch('/api/upload-pdf', {
+            method: 'POST',
+            body: data,
+          });
+
+          const textResponse = await res.text();
+          let json: {
+            success?: boolean;
+            message?: string;
+            data?: {
+              id: string;
+              title: string;
+              description: string;
+              tag: string;
+              pageSlug?: string;
+              size: string;
+              fileUrl: string;
+              fileName?: string;
+            };
+          } | null = null;
+          try {
+            json = JSON.parse(textResponse);
+          } catch {
+            if (res.status === 413 || textResponse.includes('413') || textResponse.includes('Request Entity Too Large')) {
+              throw new Error('File too large (413).');
+            }
+            throw new Error(`Server error (${res.status}).`);
+          }
+
+          if (!json || !json.success || !json.data) {
+            throw new Error(json?.message || 'PDF upload failed.');
+          }
+
+          const newPdf = { ...json.data, pageSlug: json.data.pageSlug || item.pageSlug || 'study-notes' };
+          const saveRes = await fetch(`${API_URL}/resources`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(newPdf),
-          }).catch(() => null);
-        } catch {}
-      } else {
-        alert(json?.message || 'PDF upload failed.');
+          });
+          if (!saveRes.ok) {
+            throw new Error('Uploaded file, but failed to save metadata on backend.');
+          }
+
+          successCount++;
+          setPdfList((prev) => {
+            const updated = [newPdf, ...prev.filter((p) => p.id !== newPdf.id)];
+            try { localStorage.setItem('indrajeet_pdf_list', JSON.stringify(updated)); } catch {}
+            return updated;
+          });
+          setBulkPdfQueue((prev) =>
+            prev.map((q) => (q.localId === item.localId ? { ...q, status: 'done', error: undefined } : q))
+          );
+        } catch (err: unknown) {
+          failCount++;
+          const msg = err instanceof Error ? err.message : 'Upload failed';
+          setBulkPdfQueue((prev) =>
+            prev.map((q) => (q.localId === item.localId ? { ...q, status: 'error', error: msg } : q))
+          );
+        }
       }
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Check network connection';
-      alert('Upload error: ' + msg);
+
+      if (successCount > 0) {
+        triggerAlert(
+          failCount > 0
+            ? `${successCount} PDF(s) uploaded! ${failCount} failed (still in queue for retry).`
+            : `${successCount} PDF(s) uploaded & published live!`
+        );
+        refreshResourcesAndPages(false);
+      }
+      if (failCount === 0) {
+        setBulkPdfQueue([]);
+      }
     } finally {
+      setBulkProgress('');
       setPdfUploading(false);
     }
   };
 
+  const handleSavePdfEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editPdfModal || !editPdfModal.title.trim()) return;
+    try {
+      const res = await fetch(`${API_URL}/resources/${encodeURIComponent(editPdfModal.id)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: editPdfModal.title.trim(),
+          description: editPdfModal.description.trim(),
+          tag: editPdfModal.tag,
+          pageSlug: editPdfModal.pageSlug,
+        }),
+      });
+      const json = await res.json();
+      if (res.ok && json?.success) {
+        setEditPdfModal(null);
+        await refreshResourcesAndPages(false);
+        triggerAlert('PDF details updated.');
+      } else {
+        alert(json?.message || 'Could not update PDF.');
+      }
+    } catch {
+      alert('Network error while updating PDF.');
+    }
+  };
+
   const handleDeletePdf = async (id: string, title: string) => {
-    if (confirm(`Remove PDF resource "${title}" from public downloads?`)) {
+    if (!confirm(`Remove PDF resource "${title}" from public downloads?`)) return;
+    try {
+      const res = await fetch(`${API_URL}/resources/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      if (!res.ok) {
+        alert('Failed to delete PDF from backend server.');
+        return;
+      }
       setPdfList((prev) => {
         const updated = prev.filter((p) => p.id !== id);
         try { localStorage.setItem('indrajeet_pdf_list', JSON.stringify(updated)); } catch {}
         return updated;
       });
+      refreshResourcesAndPages(false);
       triggerAlert(`PDF "${title}" removed.`);
-      try {
-        await fetch(`/api/resources/${id}`, { method: 'DELETE' });
-        await fetch(`${API_URL}/resources/${id}`, { method: 'DELETE' });
-      } catch (err) {
-        console.warn('DELETE error:', err);
-      }
+    } catch (err) {
+      console.warn('DELETE error:', err);
+      alert('Network error while deleting PDF.');
     }
   };
 
@@ -3590,35 +3840,181 @@ export default function AdminPanel() {
           </section>
         )}
 
-        {/* ── 8. PDF RESOURCES MANAGER TAB ────────────────────────────────────────── */}
+        {/* ── 8. PDF RESOURCES & PAGES MANAGER TAB ─────────────────────────────────── */}
         {tab === 'resources' && (
           <section className="admin-section">
             <div className="section-head">
               <div>
-                <h2>PDF Study Material &amp; Resources Manager</h2>
-                <p>Upload, publish, view, and remove PDF study materials, worksheets, brochures, and notes for aspirants.</p>
+                <h2>PDF Study Material &amp; Resource Pages</h2>
+                <p>Create dedicated pages (like PYQs, Mains Notes, Prelims Practice) and upload PDFs directly into them.</p>
               </div>
               <button
                 type="button"
                 className="btn-primary-admin"
-                onClick={() => {
-                  fetch(`${API_URL}/resources`)
-                    .then((r) => r.json())
-                    .then((data) => {
-                      if (Array.isArray(data)) {
-                        setPdfList(data);
-                        try { localStorage.setItem('indrajeet_pdf_list', JSON.stringify(data)); } catch {}
-                        triggerAlert('PDF list refreshed from server.');
-                      }
-                    })
-                    .catch(() => triggerAlert('Could not fetch server resources.'));
-                }}
+                onClick={() => refreshResourcesAndPages(true)}
               >
                 Refresh List
               </button>
             </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem', marginTop: '1rem' }}>
+              {/* Resource Pages Manager Card */}
+              <div className="admin-card">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem', flexWrap: 'wrap', gap: '0.5rem' }}>
+                  <h3 style={{ fontSize: '1.05rem', fontWeight: 800, color: '#0f172a' }}>
+                    Resource Pages / Folders
+                  </h3>
+                  <span className="status-pill active">{resourcePages.length} Pages</span>
+                </div>
+                <p style={{ fontSize: '0.85rem', color: '#64748b', marginBottom: '1rem' }}>
+                  Har page ka apna live URL hota hai, jaise <code>/resources/pyqs</code>. Students is page par ja kar sare PDFs ek sath dekh aur download kar sakte hain.
+                </p>
+
+                <form
+                  onSubmit={handleCreateResourcePage}
+                  style={{
+                    padding: '1rem',
+                    borderRadius: '12px',
+                    background: '#f8fafc',
+                    border: '1px solid #e2e8f0',
+                    marginBottom: '1rem',
+                  }}
+                >
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '0.85rem', marginBottom: '0.85rem' }}>
+                    <div className="form-group" style={{ marginBottom: 0 }}>
+                      <label style={{ fontWeight: 700, fontSize: '0.82rem' }}>Page Title *</label>
+                      <input
+                        type="text"
+                        placeholder="e.g. Prelims PYQs 2015–2026"
+                        value={pageForm.title}
+                        onChange={(e) => setPageForm({ ...pageForm, title: e.target.value })}
+                        required
+                        style={{ width: '100%', padding: '0.55rem 0.75rem', borderRadius: '7px' }}
+                      />
+                    </div>
+                    <div className="form-group" style={{ marginBottom: 0 }}>
+                      <label style={{ fontWeight: 700, fontSize: '0.82rem' }}>URL Slug (optional)</label>
+                      <input
+                        type="text"
+                        placeholder="e.g. prelims-pyqs (auto if empty)"
+                        value={pageForm.slug}
+                        onChange={(e) => setPageForm({ ...pageForm, slug: e.target.value })}
+                        style={{ width: '100%', padding: '0.55rem 0.75rem', borderRadius: '7px' }}
+                      />
+                    </div>
+                    <div className="form-group" style={{ marginBottom: 0 }}>
+                      <label style={{ fontWeight: 700, fontSize: '0.82rem' }}>Short Description</label>
+                      <input
+                        type="text"
+                        placeholder="Shown at the top of the page"
+                        value={pageForm.description}
+                        onChange={(e) => setPageForm({ ...pageForm, description: e.target.value })}
+                        style={{ width: '100%', padding: '0.55rem 0.75rem', borderRadius: '7px' }}
+                      />
+                    </div>
+                  </div>
+                  <button
+                    type="submit"
+                    className="btn-primary-admin"
+                    disabled={pageSaving}
+                    style={{ padding: '0.55rem 1.2rem', fontWeight: 700, borderRadius: '8px' }}
+                  >
+                    {pageSaving ? 'Creating...' : '+ Create Resource Page'}
+                  </button>
+                </form>
+
+                {resourcePages.length === 0 ? (
+                  <div style={{ fontSize: '0.85rem', color: '#64748b' }}>No custom pages yet.</div>
+                ) : (
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '0.75rem' }}>
+                    {resourcePages.map((pg) => {
+                      const count = pdfList.filter((r) => (r.pageSlug || 'study-notes') === pg.slug).length;
+                      return (
+                        <div
+                          key={pg.id}
+                          style={{
+                            border: '1px solid #e2e8f0',
+                            borderRadius: '10px',
+                            padding: '0.85rem 1rem',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            justifyContent: 'space-between',
+                            gap: '0.5rem',
+                            background: '#ffffff',
+                          }}
+                        >
+                          <div>
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem' }}>
+                              <strong style={{ fontSize: '0.92rem', color: '#0f172a' }}>{pg.title}</strong>
+                              <span className="status-pill active" style={{ fontSize: '0.7rem' }}>{count} PDFs</span>
+                            </div>
+                            <div style={{ fontSize: '0.76rem', fontFamily: 'monospace', color: '#2563eb', marginTop: '0.2rem' }}>
+                              /resources/{pg.slug}
+                            </div>
+                            {pg.description && (
+                              <div style={{ fontSize: '0.78rem', color: '#64748b', marginTop: '0.25rem' }}>{pg.description}</div>
+                            )}
+                          </div>
+                          <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+                            <a
+                              href={`/resources/${pg.slug}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              style={{
+                                padding: '0.32rem 0.65rem',
+                                borderRadius: '6px',
+                                background: '#eff6ff',
+                                color: '#2563eb',
+                                fontSize: '0.75rem',
+                                fontWeight: 700,
+                                textDecoration: 'none',
+                              }}
+                            >
+                              Open Page ↗
+                            </a>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPdfForm((prev) => ({ ...prev, pageSlug: pg.slug }));
+                                setResourceFilterSlug(pg.slug);
+                              }}
+                              style={{
+                                padding: '0.32rem 0.65rem',
+                                borderRadius: '6px',
+                                background: '#f0fdf4',
+                                color: '#15803d',
+                                border: '1px solid #bbf7d0',
+                                fontSize: '0.75rem',
+                                fontWeight: 700,
+                                cursor: 'pointer',
+                              }}
+                            >
+                              Upload Here
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteResourcePage(pg.id, pg.title)}
+                              style={{
+                                padding: '0.32rem 0.65rem',
+                                borderRadius: '6px',
+                                background: '#fef2f2',
+                                color: '#dc2626',
+                                border: '1px solid #fecaca',
+                                fontSize: '0.75rem',
+                                fontWeight: 700,
+                                cursor: 'pointer',
+                              }}
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
               <div className="admin-card">
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem', flexWrap: 'wrap', gap: '0.5rem' }}>
                   <h3 style={{ fontSize: '1.05rem', fontWeight: 800, color: '#0f172a' }}>
@@ -3627,10 +4023,10 @@ export default function AdminPanel() {
                   <span className="status-pill active">{pdfList.length} Active PDFs</span>
                 </div>
                 <p style={{ fontSize: '0.85rem', color: '#64748b', marginBottom: '1.25rem' }}>
-                  Upload new PDFs. Files are saved in <code>/public/uploads/&lt;filename&gt;.pdf</code> and are immediately accessible to aspirants.
+                  Choose the target page (e.g. PYQs) and upload your PDF. Files up to 45 MB are supported.
                 </p>
 
-                {/* Upload Form */}
+                {/* Single / Bulk Upload Form */}
                 <form
                   onSubmit={handleUploadPdf}
                   className="admin-pdf-upload-form"
@@ -3640,168 +4036,519 @@ export default function AdminPanel() {
                     marginBottom: '1.5rem',
                   }}
                 >
-                  <div className="admin-pdf-form-title" style={{ fontWeight: 800, fontSize: '0.98rem', marginBottom: '0.4rem', color: '#1e293b' }}>
-                    New PDF Document Details
+                  <div className="admin-pdf-form-title" style={{ fontWeight: 800, fontSize: '0.98rem', marginBottom: '0.35rem', color: '#1e293b' }}>
+                    Upload PDFs (Single or Bulk)
                   </div>
-                  <div style={{ fontSize: '0.8rem', color: '#64748b', marginBottom: '1rem', lineHeight: '1.4' }}>
-                    💡 Tip: Files up to 45 MB supported. Enter title and pick your .pdf file.
+                  <div style={{ fontSize: '0.8rem', color: '#64748b', marginBottom: '1rem' }}>
+                    Ek sath multiple PDF select karein — har file ka naam automatically title ban jayega. Upload se pehle aur baad me bhi har PDF edit kar sakte hain.
                   </div>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '1rem', marginBottom: '1rem' }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '1rem', marginBottom: '1rem' }}>
                     <div className="form-group" style={{ marginBottom: 0 }}>
-                      <label style={{ fontWeight: 700, fontSize: '0.84rem' }}>Document Title *</label>
-                      <input
-                        type="text"
-                        placeholder="e.g. Hero Article Worksheet by Indrajeet Sir"
-                        value={pdfForm.title}
-                        onChange={(e) => setPdfForm({ ...pdfForm, title: e.target.value })}
-                        required
+                      <label style={{ fontWeight: 700, fontSize: '0.84rem' }}>Default Resource Page / Folder *</label>
+                      <select
+                        value={pdfForm.pageSlug}
+                        onChange={(e) => setPdfForm({ ...pdfForm, pageSlug: e.target.value })}
                         style={{ width: '100%', padding: '0.6rem 0.75rem', borderRadius: '7px' }}
-                      />
+                      >
+                        {resourcePages.length > 0 ? (
+                          resourcePages.map((pg) => (
+                            <option key={pg.id} value={pg.slug}>
+                              {pg.title} (/resources/{pg.slug})
+                            </option>
+                          ))
+                        ) : (
+                          <>
+                            <option value="pyqs">PYQs (/resources/pyqs)</option>
+                            <option value="study-notes">Micro-Syllabus &amp; Notes</option>
+                            <option value="model-copies">Model Copies &amp; Brochures</option>
+                          </>
+                        )}
+                      </select>
                     </div>
                     <div className="form-group" style={{ marginBottom: 0 }}>
-                      <label style={{ fontWeight: 700, fontSize: '0.84rem' }}>Tag / Category</label>
+                      <label style={{ fontWeight: 700, fontSize: '0.84rem' }}>Default Tag / Badge</label>
                       <select
                         value={pdfForm.tag}
                         onChange={(e) => setPdfForm({ ...pdfForm, tag: e.target.value })}
                         style={{ width: '100%', padding: '0.6rem 0.75rem', borderRadius: '7px' }}
                       >
-                        <option value="Official Brochure">Official Brochure</option>
+                        <option value="PYQ Paper">PYQ Paper</option>
+                        <option value="PYQ Strategy">PYQ Strategy</option>
+                        <option value="Micro-Syllabus">Micro-Syllabus</option>
                         <option value="Mains Notes">Mains Notes</option>
-                        <option value="Sample Copy">Sample Copy</option>
+                        <option value="Model Copies">Model Copies</option>
+                        <option value="Official Brochure">Official Brochure</option>
                         <option value="PCS Special">PCS Special</option>
                         <option value="Strategy Guide">Strategy Guide</option>
                         <option value="Worksheet">Worksheet</option>
                       </select>
                     </div>
                     <div className="form-group" style={{ marginBottom: 0 }}>
-                      <label style={{ fontWeight: 700, fontSize: '0.84rem' }}>Select PDF File (.pdf only) *</label>
+                      <label style={{ fontWeight: 700, fontSize: '0.84rem' }}>Default Description (optional)</label>
                       <input
+                        type="text"
+                        placeholder="Applied to newly added PDFs"
+                        value={pdfForm.description}
+                        onChange={(e) => setPdfForm({ ...pdfForm, description: e.target.value })}
+                        style={{ width: '100%', padding: '0.6rem 0.75rem', borderRadius: '7px' }}
+                      />
+                    </div>
+                    <div className="form-group" style={{ marginBottom: 0 }}>
+                      <label style={{ fontWeight: 700, fontSize: '0.84rem' }}>Select PDF Files (Multiple allowed) *</label>
+                      <input
+                        id="admin-pdf-file-input"
                         type="file"
                         accept=".pdf,application/pdf"
-                        onChange={(e) => setPdfForm({ ...pdfForm, file: e.target.files ? e.target.files[0] : null })}
-                        required
+                        multiple
+                        onChange={(e) => handleSelectPdfFiles(e.target.files)}
                         className="admin-file-input"
                         style={{ width: '100%', padding: '0.45rem', borderRadius: '7px' }}
                       />
                     </div>
                   </div>
-                  <div className="form-group" style={{ marginBottom: '1.1rem' }}>
-                    <label style={{ fontWeight: 700, fontSize: '0.84rem' }}>Description (Aspirant summary)</label>
-                    <input
-                      type="text"
-                      placeholder="Brief description shown on the website card"
-                      value={pdfForm.description}
-                      onChange={(e) => setPdfForm({ ...pdfForm, description: e.target.value })}
-                      style={{ width: '100%', padding: '0.6rem 0.75rem', borderRadius: '7px' }}
-                    />
-                  </div>
-                  <button
-                    type="submit"
-                    className="btn-primary-admin"
-                    disabled={pdfUploading}
-                    style={{ padding: '0.65rem 1.4rem', fontWeight: 700, borderRadius: '8px' }}
-                  >
-                    {pdfUploading ? 'Uploading & Generating Slug...' : 'Upload PDF & Publish Live'}
-                  </button>
-                </form>
 
-                {/* Current Active PDFs List */}
-                <div className="admin-pdf-library-title" style={{ fontWeight: 700, fontSize: '0.98rem', marginBottom: '0.75rem' }}>
-                  Live PDF Library ({pdfList.length})
-                </div>
-                {pdfList.length === 0 ? (
-                  <div style={{ textAlign: 'center', padding: '2.5rem', background: '#f8fafc', borderRadius: '10px', color: '#64748b' }}>
-                    No PDF resources published yet. Use the form above to upload your first study material!
-                  </div>
-                ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-                    {pdfList.map((item) => (
-                      <div
-                        key={item.id}
-                        className="admin-pdf-item"
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          padding: '0.85rem 1.1rem',
-                          borderRadius: '10px',
-                          gap: '1rem',
-                          flexWrap: 'wrap',
-                        }}
-                      >
-                        <div style={{ flex: 1, minWidth: '220px' }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                            <span className="admin-pdf-title" style={{ fontWeight: 750, fontSize: '0.92rem' }}>{item.title}</span>
-                            <span className="status-pill active" style={{ fontSize: '0.7rem' }}>{item.tag}</span>
-                          </div>
-                          <div style={{ fontSize: '0.78rem', color: '#64748b', marginTop: '0.2rem' }}>
-                            File: <span style={{ fontFamily: 'monospace', color: '#2563eb' }}>{item.fileUrl}</span> • Size: {item.size}
-                          </div>
-                        </div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                          <a
-                            href={item.fileUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: '0.35rem',
-                              padding: '0.4rem 0.75rem',
-                              borderRadius: '6px',
-                              background: '#eff6ff',
-                              color: '#2563eb',
-                              fontSize: '0.8rem',
-                              fontWeight: 700,
-                              textDecoration: 'none',
-                            }}
-                          >
-                            Open in New Tab ↗
-                          </a>
-                          <a
-                            href={`${item.fileUrl}${item.fileUrl.includes('?') ? '&' : '?'}download=1`}
-                            download
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: '0.35rem',
-                              padding: '0.4rem 0.75rem',
-                              borderRadius: '6px',
-                              background: '#f0fdf4',
-                              color: '#16a34a',
-                              border: '1px solid #bbf7d0',
-                              fontSize: '0.8rem',
-                              fontWeight: 700,
-                              textDecoration: 'none',
-                            }}
-                          >
-                            Download ⤓
-                          </a>
+                  {/* Editable Bulk Upload Queue */}
+                  {bulkPdfQueue.length > 0 && (
+                    <div
+                      style={{
+                        border: '1px solid #cbd5e1',
+                        borderRadius: '10px',
+                        padding: '0.85rem',
+                        background: '#ffffff',
+                        marginBottom: '1rem',
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '0.75rem' }}>
+                        <strong style={{ fontSize: '0.86rem', color: '#0f172a' }}>
+                          Selected Queue ({bulkPdfQueue.length} {bulkPdfQueue.length === 1 ? 'file' : 'files'}) — Edit titles, pages &amp; tags before upload
+                        </strong>
+                        <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
                           <button
                             type="button"
-                            onClick={() => handleDeletePdf(item.id, item.title)}
+                            onClick={handleApplyBatchDefaults}
+                            disabled={pdfUploading}
                             style={{
-                              padding: '0.4rem 0.75rem',
+                              padding: '0.3rem 0.65rem',
                               borderRadius: '6px',
-                              background: '#fef2f2',
-                              color: '#dc2626',
-                              border: '1px solid #fecaca',
-                              fontSize: '0.8rem',
+                              border: '1px solid #bfdbfe',
+                              background: '#eff6ff',
+                              color: '#1d4ed8',
+                              fontSize: '0.75rem',
                               fontWeight: 700,
                               cursor: 'pointer',
                             }}
                           >
-                            Delete
+                            Apply Defaults to All
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setBulkPdfQueue([])}
+                            disabled={pdfUploading}
+                            style={{
+                              padding: '0.3rem 0.65rem',
+                              borderRadius: '6px',
+                              border: '1px solid #fecaca',
+                              background: '#fef2f2',
+                              color: '#dc2626',
+                              fontSize: '0.75rem',
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            Clear Queue
                           </button>
                         </div>
                       </div>
-                    ))}
+
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem', maxHeight: '360px', overflowY: 'auto' }}>
+                        {bulkPdfQueue.map((item) => (
+                          <div
+                            key={item.localId}
+                            style={{
+                              border: `1px solid ${item.status === 'error' ? '#fca5a5' : item.status === 'done' ? '#86efac' : '#e2e8f0'}`,
+                              background: item.status === 'done' ? '#f0fdf4' : item.status === 'error' ? '#fef2f2' : '#f8fafc',
+                              borderRadius: '8px',
+                              padding: '0.7rem',
+                            }}
+                          >
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', marginBottom: '0.45rem', flexWrap: 'wrap' }}>
+                              <span style={{ fontSize: '0.75rem', color: '#475569', fontFamily: 'monospace' }}>
+                                {item.file.name} ({item.sizeLabel})
+                              </span>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                                {item.status === 'uploading' && (
+                                  <span style={{ fontSize: '0.72rem', fontWeight: 700, color: '#2563eb' }}>Uploading...</span>
+                                )}
+                                {item.status === 'done' && (
+                                  <span style={{ fontSize: '0.72rem', fontWeight: 700, color: '#15803d' }}>Uploaded ✓</span>
+                                )}
+                                {item.status === 'error' && (
+                                  <span style={{ fontSize: '0.72rem', fontWeight: 700, color: '#dc2626' }}>Failed: {item.error}</span>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={pdfUploading}
+                                  onClick={() => setBulkPdfQueue((prev) => prev.filter((q) => q.localId !== item.localId))}
+                                  style={{
+                                    padding: '0.2rem 0.5rem',
+                                    borderRadius: '5px',
+                                    border: '1px solid #cbd5e1',
+                                    background: '#ffffff',
+                                    color: '#334155',
+                                    fontSize: '0.72rem',
+                                    fontWeight: 700,
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  Remove
+                                </button>
+                              </div>
+                            </div>
+                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '0.55rem' }}>
+                              <input
+                                type="text"
+                                value={item.title}
+                                disabled={pdfUploading || item.status === 'done'}
+                                placeholder="PDF Title *"
+                                onChange={(e) =>
+                                  setBulkPdfQueue((prev) =>
+                                    prev.map((q) => (q.localId === item.localId ? { ...q, title: e.target.value } : q))
+                                  )
+                                }
+                                style={{ width: '100%', padding: '0.45rem 0.6rem', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '0.82rem' }}
+                              />
+                              <select
+                                value={item.pageSlug}
+                                disabled={pdfUploading || item.status === 'done'}
+                                onChange={(e) =>
+                                  setBulkPdfQueue((prev) =>
+                                    prev.map((q) => (q.localId === item.localId ? { ...q, pageSlug: e.target.value } : q))
+                                  )
+                                }
+                                style={{ width: '100%', padding: '0.45rem 0.6rem', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '0.82rem' }}
+                              >
+                                {resourcePages.length > 0 ? (
+                                  resourcePages.map((pg) => (
+                                    <option key={pg.id} value={pg.slug}>{pg.title}</option>
+                                  ))
+                                ) : (
+                                  <>
+                                    <option value="pyqs">PYQs</option>
+                                    <option value="study-notes">Micro-Syllabus &amp; Notes</option>
+                                    <option value="model-copies">Model Copies &amp; Brochures</option>
+                                  </>
+                                )}
+                              </select>
+                              <input
+                                type="text"
+                                value={item.tag}
+                                disabled={pdfUploading || item.status === 'done'}
+                                placeholder="Tag (e.g. PYQ Paper)"
+                                onChange={(e) =>
+                                  setBulkPdfQueue((prev) =>
+                                    prev.map((q) => (q.localId === item.localId ? { ...q, tag: e.target.value } : q))
+                                  )
+                                }
+                                style={{ width: '100%', padding: '0.45rem 0.6rem', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '0.82rem' }}
+                              />
+                              <input
+                                type="text"
+                                value={item.description}
+                                disabled={pdfUploading || item.status === 'done'}
+                                placeholder="Short description (optional)"
+                                onChange={(e) =>
+                                  setBulkPdfQueue((prev) =>
+                                    prev.map((q) => (q.localId === item.localId ? { ...q, description: e.target.value } : q))
+                                  )
+                                }
+                                style={{ width: '100%', padding: '0.45rem 0.6rem', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '0.82rem' }}
+                              />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem', flexWrap: 'wrap' }}>
+                    <button
+                      type="submit"
+                      className="btn-primary-admin"
+                      disabled={pdfUploading || bulkPdfQueue.filter((q) => q.status !== 'done').length === 0}
+                      style={{ padding: '0.65rem 1.4rem', fontWeight: 700, borderRadius: '8px' }}
+                    >
+                      {pdfUploading
+                        ? (bulkProgress || 'Uploading & Publishing...')
+                        : bulkPdfQueue.filter((q) => q.status !== 'done').length > 0
+                          ? `Upload & Publish (${bulkPdfQueue.filter((q) => q.status !== 'done').length} ${bulkPdfQueue.filter((q) => q.status !== 'done').length === 1 ? 'PDF' : 'PDFs'})`
+                          : 'Select PDFs Above to Upload'}
+                    </button>
+                    {bulkProgress && (
+                      <span style={{ fontSize: '0.82rem', fontWeight: 600, color: '#2563eb' }}>{bulkProgress}</span>
+                    )}
                   </div>
-                )}
+                </form>
+
+                {/* Filter Tabs */}
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.75rem', marginBottom: '0.75rem' }}>
+                  <div className="admin-pdf-library-title" style={{ fontWeight: 700, fontSize: '0.98rem' }}>
+                    Live PDF Library ({resourceFilterSlug === 'all' ? pdfList.length : pdfList.filter((i) => (i.pageSlug || 'study-notes') === resourceFilterSlug).length})
+                  </div>
+                  <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      onClick={() => setResourceFilterSlug('all')}
+                      style={{
+                        padding: '0.32rem 0.75rem',
+                        borderRadius: '999px',
+                        fontSize: '0.78rem',
+                        fontWeight: 700,
+                        border: '1px solid #cbd5e1',
+                        cursor: 'pointer',
+                        background: resourceFilterSlug === 'all' ? '#0f172a' : '#ffffff',
+                        color: resourceFilterSlug === 'all' ? '#ffffff' : '#334155',
+                      }}
+                    >
+                      All ({pdfList.length})
+                    </button>
+                    {resourcePages.map((pg) => {
+                      const count = pdfList.filter((i) => (i.pageSlug || 'study-notes') === pg.slug).length;
+                      return (
+                        <button
+                          key={pg.id}
+                          type="button"
+                          onClick={() => setResourceFilterSlug(pg.slug)}
+                          style={{
+                            padding: '0.32rem 0.75rem',
+                            borderRadius: '999px',
+                            fontSize: '0.78rem',
+                            fontWeight: 700,
+                            border: '1px solid #cbd5e1',
+                            cursor: 'pointer',
+                            background: resourceFilterSlug === pg.slug ? '#2563eb' : '#ffffff',
+                            color: resourceFilterSlug === pg.slug ? '#ffffff' : '#334155',
+                          }}
+                        >
+                          {pg.title} ({count})
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Current Active PDFs List */}
+                {(() => {
+                  const filteredPdfs = resourceFilterSlug === 'all'
+                    ? pdfList
+                    : pdfList.filter((i) => (i.pageSlug || 'study-notes') === resourceFilterSlug);
+                  if (filteredPdfs.length === 0) {
+                    return (
+                      <div style={{ textAlign: 'center', padding: '2.5rem', background: '#f8fafc', borderRadius: '10px', color: '#64748b' }}>
+                        No PDF resources in this page yet. Use the form above to upload!
+                      </div>
+                    );
+                  }
+                  return (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+                      {filteredPdfs.map((item) => (
+                        <div
+                          key={item.id}
+                          className="admin-pdf-item"
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            padding: '0.85rem 1.1rem',
+                            borderRadius: '10px',
+                            gap: '1rem',
+                            flexWrap: 'wrap',
+                          }}
+                        >
+                          <div style={{ flex: 1, minWidth: '220px' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                              <span className="admin-pdf-title" style={{ fontWeight: 750, fontSize: '0.92rem' }}>{item.title}</span>
+                              <span className="status-pill active" style={{ fontSize: '0.7rem' }}>{item.tag}</span>
+                              <span style={{ fontSize: '0.7rem', padding: '0.15rem 0.5rem', borderRadius: '999px', background: '#eef2ff', color: '#4338ca', fontWeight: 700 }}>
+                                /resources/{item.pageSlug || 'study-notes'}
+                              </span>
+                            </div>
+                            <div style={{ fontSize: '0.78rem', color: '#64748b', marginTop: '0.2rem' }}>
+                              File: <span style={{ fontFamily: 'monospace', color: '#2563eb' }}>{item.fileUrl}</span> • Size: {item.size}
+                            </div>
+                          </div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                            <button
+                              type="button"
+                              onClick={() => setEditPdfModal({
+                                id: item.id,
+                                title: item.title,
+                                description: item.description || '',
+                                tag: item.tag || 'Study Material',
+                                pageSlug: item.pageSlug || 'study-notes',
+                              })}
+                              style={{
+                                padding: '0.4rem 0.75rem',
+                                borderRadius: '6px',
+                                background: '#f8fafc',
+                                color: '#0f172a',
+                                border: '1px solid #cbd5e1',
+                                fontSize: '0.8rem',
+                                fontWeight: 700,
+                                cursor: 'pointer',
+                              }}
+                            >
+                              Edit
+                            </button>
+                            <a
+                              href={item.fileUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '0.35rem',
+                                padding: '0.4rem 0.75rem',
+                                borderRadius: '6px',
+                                background: '#eff6ff',
+                                color: '#2563eb',
+                                fontSize: '0.8rem',
+                                fontWeight: 700,
+                                textDecoration: 'none',
+                              }}
+                            >
+                              Open ↗
+                            </a>
+                            <a
+                              href={`${item.fileUrl}${item.fileUrl.includes('?') ? '&' : '?'}download=1`}
+                              download
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '0.35rem',
+                                padding: '0.4rem 0.75rem',
+                                borderRadius: '6px',
+                                background: '#f0fdf4',
+                                color: '#16a34a',
+                                border: '1px solid #bbf7d0',
+                                fontSize: '0.8rem',
+                                fontWeight: 700,
+                                textDecoration: 'none',
+                              }}
+                            >
+                              Download ⤓
+                            </a>
+                            <button
+                              type="button"
+                              onClick={() => handleDeletePdf(item.id, item.title)}
+                              style={{
+                                padding: '0.4rem 0.75rem',
+                                borderRadius: '6px',
+                                background: '#fef2f2',
+                                color: '#dc2626',
+                                border: '1px solid #fecaca',
+                                fontSize: '0.8rem',
+                                fontWeight: 700,
+                                cursor: 'pointer',
+                              }}
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })()}
               </div>
             </div>
+
+            {editPdfModal && (
+              <div
+                style={{
+                  position: 'fixed',
+                  inset: 0,
+                  background: 'rgba(15, 23, 42, 0.55)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  zIndex: 9999,
+                  padding: '1rem',
+                }}
+              >
+                <form
+                  onSubmit={handleSavePdfEdit}
+                  style={{
+                    background: '#ffffff',
+                    borderRadius: '14px',
+                    padding: '1.5rem',
+                    width: '100%',
+                    maxWidth: '500px',
+                    maxHeight: '90vh',
+                    overflowY: 'auto',
+                  }}
+                >
+                  <h3 style={{ fontSize: '1.1rem', fontWeight: 800, marginBottom: '1rem', color: '#0f172a' }}>Edit PDF Details</h3>
+                  <div className="form-group">
+                    <label style={{ fontWeight: 700, fontSize: '0.84rem' }}>Title *</label>
+                    <input
+                      type="text"
+                      value={editPdfModal.title}
+                      onChange={(e) => setEditPdfModal({ ...editPdfModal, title: e.target.value })}
+                      required
+                      style={{ width: '100%', padding: '0.6rem 0.75rem', borderRadius: '7px' }}
+                    />
+                  </div>
+                  <div className="form-group">
+                    <label style={{ fontWeight: 700, fontSize: '0.84rem' }}>Move to Page</label>
+                    <select
+                      value={editPdfModal.pageSlug}
+                      onChange={(e) => setEditPdfModal({ ...editPdfModal, pageSlug: e.target.value })}
+                      style={{ width: '100%', padding: '0.6rem 0.75rem', borderRadius: '7px' }}
+                    >
+                      {resourcePages.map((pg) => (
+                        <option key={pg.id} value={pg.slug}>{pg.title} (/resources/{pg.slug})</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="form-group">
+                    <label style={{ fontWeight: 700, fontSize: '0.84rem' }}>Tag</label>
+                    <input
+                      type="text"
+                      value={editPdfModal.tag}
+                      onChange={(e) => setEditPdfModal({ ...editPdfModal, tag: e.target.value })}
+                      style={{ width: '100%', padding: '0.6rem 0.75rem', borderRadius: '7px' }}
+                    />
+                  </div>
+                  <div className="form-group">
+                    <label style={{ fontWeight: 700, fontSize: '0.84rem' }}>Description</label>
+                    <textarea
+                      rows={3}
+                      value={editPdfModal.description}
+                      onChange={(e) => setEditPdfModal({ ...editPdfModal, description: e.target.value })}
+                      style={{ width: '100%', padding: '0.6rem 0.75rem', borderRadius: '7px' }}
+                    />
+                  </div>
+                  <div style={{ display: 'flex', gap: '0.6rem', justifyContent: 'flex-end', marginTop: '1rem' }}>
+                    <button
+                      type="button"
+                      onClick={() => setEditPdfModal(null)}
+                      style={{ padding: '0.55rem 1rem', borderRadius: '8px', border: '1px solid #cbd5e1', background: '#fff', fontWeight: 700, cursor: 'pointer' }}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      className="btn-primary-admin"
+                      style={{ padding: '0.55rem 1.2rem', borderRadius: '8px', fontWeight: 700 }}
+                    >
+                      Save Changes
+                    </button>
+                  </div>
+                </form>
+              </div>
+            )}
           </section>
         )}
 

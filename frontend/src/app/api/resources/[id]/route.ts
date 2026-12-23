@@ -1,6 +1,4 @@
 import { NextRequest, NextResponse } from 'next/server';
-import fs from 'fs';
-import path from 'path';
 
 export async function DELETE(
   _req: NextRequest,
@@ -14,10 +12,12 @@ export async function DELETE(
 
     // Proxy the delete call to the backend API
     const backendUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000';
-    try {
-      await fetch(`${backendUrl}/resources/${id}`, { method: 'DELETE' });
-    } catch (apiErr) {
-      console.warn('Backend proxy DELETE failed:', apiErr);
+    const res = await fetch(`${backendUrl}/resources/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    if (!res.ok) {
+      return NextResponse.json(
+        { success: false, message: `Backend delete failed (${res.status})` },
+        { status: res.status }
+      );
     }
 
     return NextResponse.json({ success: true, id });

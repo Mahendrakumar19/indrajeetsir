@@ -19,6 +19,8 @@ export async function POST(req: NextRequest) {
     const file = formData.get('file') as File | null;
     const title = (formData.get('title') as string) || '';
     const tag = (formData.get('tag') as string) || 'Study Material';
+    const pageSlugRaw = (formData.get('pageSlug') as string) || 'study-notes';
+    const pageSlug = slugify(pageSlugRaw).replace(/\.pdf$/i, '') || 'study-notes';
     const description = (formData.get('description') as string) || '';
 
     if (!file) {
@@ -31,15 +33,18 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: false, message: 'Only PDF documents are allowed' }, { status: 400 });
     }
 
-    // Determine slug name for URL
-    const rawBase = title.trim() ? title.trim() : path.parse(originalName).name;
-    const cleanSlug = slugify(rawBase);
-    const finalFileName = `${cleanSlug}.pdf`;
-
     // Ensure uploads directory exists inside public
     const publicUploadDir = path.join(process.cwd(), 'public', 'uploads');
     if (!fs.existsSync(publicUploadDir)) {
       fs.mkdirSync(publicUploadDir, { recursive: true });
+    }
+
+    // Determine unique URL-safe filename so existing PDFs are never overwritten
+    const rawBase = title.trim() ? title.trim() : path.parse(originalName).name;
+    const cleanSlug = slugify(rawBase).replace(/\.pdf$/i, '') || `document-${Date.now()}`;
+    let finalFileName = `${cleanSlug}.pdf`;
+    if (fs.existsSync(path.join(publicUploadDir, finalFileName))) {
+      finalFileName = `${cleanSlug}-${Date.now()}.pdf`;
     }
 
     const targetFilePath = path.join(publicUploadDir, finalFileName);
@@ -54,9 +59,10 @@ export async function POST(req: NextRequest) {
       success: true,
       data: {
         id: `pdf-${Date.now()}`,
-        title: title || originalName.replace(/\.pdf$/i, ''),
-        description: description || 'Official PDF resource from Indrajeet Sir Mentorship desk.',
+        title: title.trim() || originalName.replace(/\.pdf$/i, ''),
+        description: description.trim() || 'Official PDF resource from Indrajeet Sir Mentorship desk.',
         tag: tag || 'Official PDF',
+        pageSlug,
         size: sizeInMB,
         fileUrl: publicUrl,
         fileName: finalFileName,

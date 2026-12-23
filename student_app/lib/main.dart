@@ -3100,8 +3100,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final desc = resource['description'] ?? 'Free revision notes and frameworks prepared by Indrajeet Sir.';
     final tag = resource['tag'] ?? 'Study Notes';
     final size = resource['size'] ?? 'PDF';
-    final fileUrl = resource['fileUrl'] ?? 'https://indrajeetsir.com/Course_Brochure_Indrajeet_Sir.pdf';
-    final fullUrl = fileUrl.startsWith('http') ? fileUrl : 'https://indrajeetsir.com$fileUrl';
+    final fileUrl = (resource['fileUrl'] ?? 'https://indrajeetsir.com/Course_Brochure_Indrajeet_Sir.pdf').toString();
+    final fullUrl = fileUrl.startsWith('http')
+        ? fileUrl
+        : fileUrl.startsWith('/media/')
+            ? 'https://backend.indrajeetsir.com$fileUrl'
+            : 'https://indrajeetsir.com$fileUrl';
 
     void openPdf() {
       Navigator.push(
